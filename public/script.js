@@ -1106,6 +1106,14 @@ function localCommand(raw) {
     if (/^(?:pause|play|resume)(?: the)?(?: music| song| video| media)?$/.test(t)) return D('desktop_media', { command: 'play_pause' });
     if (/^(?:(?:next|skip)(?: the)?(?: song| track)?|skip this(?: song| track)?)$/.test(t)) return D('desktop_media', { command: 'next_track' });
     if (/^(?:previous|last|go back a)(?: song| track)$/.test(t)) return D('desktop_media', { command: 'previous_track' });
+    m = t.match(/^(?:(?:turn |make )?(?:the )?(?:screen )?brightness (up|down)|(increase|raise|decrease|lower|reduce)(?: the)?(?: screen)? brightness|(brighter|dimmer)|make (?:the |my )?screen (brighter|dimmer|darker))$/);
+    if (m) {
+      const w = m[1] || m[2] || m[3] || m[4];
+      return D('desktop_brightness', { command: /^(up|increase|raise|brighter)$/.test(w) ? 'brightness_up' : 'brightness_down' });
+    }
+    m = t.match(/^(?:set (?:the )?(?:screen )?brightness (?:to |at )?|(?:screen )?brightness (?:to |at )?)(\d{1,3})(?:\s*%| percent)?$/);
+    if (m) return D('desktop_brightness', { command: 'set_brightness', level: Number(m[1]) });
+    if (/^(?:what(?:'s| is) the (?:screen )?brightness|(?:screen )?brightness(?: level)?)$/.test(t)) return D('desktop_brightness', { command: 'get_brightness' });
     if (/^(?:take (?:a )?)?screen ?shot$|^capture (?:the |my )?screen$/.test(t)) return D('desktop_screenshot');
     if (/^lock (?:the |my )?(?:pc|computer|laptop|screen|system|windows)$/.test(t)) return D('desktop_lock');
     if (/^cancel (?:the )?(?:shut ?down|restart|reboot)$/.test(t)) return D('desktop_power', { action: 'cancel' });
@@ -1271,6 +1279,7 @@ const TOOL_LABELS = {
   open_website: 'BROWSER', search_google: 'SEARCH', play_youtube: 'YOUTUBE', set_timer: 'TIMER', remember_fact: 'MEMORY',
   desktop_open_app: 'OPEN APP', desktop_close_app: 'CLOSE APP', desktop_open_folder: 'FOLDER', desktop_media: 'SOUND',
   desktop_screenshot: 'SCREENSHOT', desktop_lock: 'LOCK', desktop_power: 'POWER', desktop_status: 'PC STATUS',
+  desktop_brightness: 'BRIGHTNESS',
 };
 const toolDef = (name, description, properties, required) => ({
   type: 'function',
@@ -1301,6 +1310,7 @@ const TOOLS = [
    When Jarvis runs from your own Windows laptop ("Start Jarvis.bat"), the
    server can control the PC. The website on Vercel never gets these tools. */
 const MEDIA_COMMANDS = ['volume_up', 'volume_down', 'set_volume', 'mute', 'unmute', 'play_pause', 'next_track', 'previous_track'];
+const BRIGHTNESS_COMMANDS = ['brightness_up', 'brightness_down', 'set_brightness', 'get_brightness'];
 const desktopOn = () => !!server?.desktop?.enabled;
 const activeTools = () => (desktopOn() ? [...TOOLS, ...desktopTools()] : TOOLS);
 
@@ -1333,6 +1343,12 @@ function desktopTools() {
         command: { type: 'string', enum: MEDIA_COMMANDS },
         amount: { type: 'integer', description: 'For volume_up / volume_down: how many percent to change (default 10)' },
         level: { type: 'integer', description: 'For set_volume: the new volume from 0 to 100' },
+      }, ['command']),
+    toolDef('desktop_brightness', 'Change or check the laptop screen\'s brightness: brighter or dimmer by a percentage, set it to a level, or read the current level.',
+      {
+        command: { type: 'string', enum: BRIGHTNESS_COMMANDS },
+        amount: { type: 'integer', description: 'For brightness_up / brightness_down: how many percent to change (default 10)' },
+        level: { type: 'integer', description: 'For set_brightness: the new brightness from 0 to 100' },
       }, ['command']),
     toolDef('desktop_screenshot', 'Take a screenshot of the whole screen. Windows saves it in Pictures > Screenshots.', {}, []),
     toolDef('desktop_lock', 'Lock the PC. The user needs their PIN or password to get back in.', {}, []),
@@ -1400,6 +1416,8 @@ function desktopReply(tool, args, r) {
       volume_up: 'Volume up.', volume_down: 'Volume down.', set_volume: `Volume set to ${r.level_percent} percent.`,
       mute: 'Sound muted.', unmute: 'Sound back on.', play_pause: 'Done.', next_track: 'Next track.', previous_track: 'Previous track.',
     }[r.command] || 'Done.';
+    case 'desktop_brightness': return r.command === 'get_brightness'
+      ? `Brightness is at ${r.level_percent} percent, ${addr()}.` : `Brightness ${r.level_percent} percent.`;
     case 'desktop_screenshot': return `Screenshot saved in your Screenshots folder, ${addr()}.`;
     case 'desktop_lock': return 'Locking the computer.';
     case 'desktop_power': return r.cancelled ? `Cancelled, ${addr()}. The computer stays on.`
@@ -1654,6 +1672,7 @@ async function runTool(name, rawArgs, box) {
       }
       case 'desktop_open_folder':
       case 'desktop_media':
+      case 'desktop_brightness':
       case 'desktop_screenshot':
       case 'desktop_lock':
       case 'desktop_status': {
@@ -1661,6 +1680,7 @@ async function runTool(name, rawArgs, box) {
         const body = {
           desktop_open_folder: { action: 'open_folder', folder: args.folder },
           desktop_media: { action: 'media', command: args.command, amount: args.amount, level: args.level },
+          desktop_brightness: { action: 'brightness', command: args.command, amount: args.amount, level: args.level },
           desktop_screenshot: { action: 'screenshot' },
           desktop_lock: { action: 'lock' },
           desktop_status: { action: 'status' },
@@ -1670,6 +1690,7 @@ async function runTool(name, rawArgs, box) {
           chip(box, {
             desktop_open_folder: `📁 ${cap(String(r.folder))}`,
             desktop_media: `🔊 ${String(r.command || '').replace(/_/g, ' ')}${r.level_percent != null ? ` · ${r.level_percent}%` : ''}`,
+            desktop_brightness: `☀ Brightness ${r.level_percent}%`,
             desktop_screenshot: '📸 Screenshot saved',
             desktop_lock: '🔒 PC locked',
             desktop_status: `💻 ${r.battery ? `${r.battery.percent}%${r.battery.charging ? ' ⚡' : ''} · ` : ''}RAM ${r.memory?.used_percent ?? '?'}% · ${Math.round(r.disk?.free_gb ?? 0)} GB free`,
@@ -1727,7 +1748,7 @@ You may use several tools one after another, for example check the weather and t
 Only claim an action happened if its tool returned ok. After using tools, give a short spoken answer and never read out web addresses.
 ${settings.city ? `The user's home city is ${settings.city}. Use it for weather when no place is named.` : ''}
 ${desktopOn()
-    ? 'DESKTOP MODE IS ON: you are running on the user\'s own Windows PC and can control it with the desktop_ tools: open or close apps from the allowed list, open folders, volume and music, screenshots, lock, PC status, and shutdown or restart (only after the user taps Confirm on screen). If an app is not on the list, say they can add it to desktop_apps.json.'
+    ? 'DESKTOP MODE IS ON: you are running on the user\'s own Windows PC and can control it with the desktop_ tools: open or close apps from the allowed list, open folders, volume and music, screen brightness, screenshots, lock, PC status, and shutdown or restart (only after the user taps Confirm on screen). If an app is not on the list, say they can add it to desktop_apps.json.'
     : 'Desktop control is OFF in this version. If the user asks you to open a program on their computer, change its volume, take a screenshot or lock it, explain that this works in Desktop mode: double-click "Start Jarvis.bat" on their laptop.'}
 
 ${mem}`;

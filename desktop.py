@@ -24,6 +24,7 @@ from pathlib import Path
 APPS_FILE = Path(__file__).with_name("desktop_apps.json")
 FOLDERS = ("downloads", "documents", "desktop", "pictures", "music", "videos", "screenshots", "home")
 MEDIA_COMMANDS = ("volume_up", "volume_down", "set_volume", "mute", "unmute", "play_pause", "next_track", "previous_track")
+BRIGHTNESS_COMMANDS = ("brightness_up", "brightness_down", "set_brightness", "get_brightness")
 POWER_DELAY = 60  # seconds before a shutdown/restart happens
 
 # Windows virtual-key codes for the keyboard's media keys
@@ -38,6 +39,22 @@ def expand(target):
     missing = []
     out = re.sub(r"%([A-Za-z0-9_()]+)%", lambda m: os.environ.get(m.group(1)) or missing.append(m.group(1)) or m.group(0), target)
     return None if missing else out
+
+
+def brightness_script(delta=None, level=None):
+    """PowerShell that reads the laptop screen's brightness, optionally changes it, and prints the new value.
+    Only whole numbers go into it, so nothing else can be slipped in."""
+    read = ("$b = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop "
+            "| Select-Object -First 1).CurrentBrightness")
+    if level is not None:
+        new = f"$n = {int(level)}"
+    elif delta is not None:
+        new = f"$n = [Math]::Max(0, [Math]::Min(100, [int]$b + ({int(delta)})))"
+    else:
+        return f"{read}; Write-Output $b"
+    write = ("Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop "
+             "| Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{Timeout=[uint32]1; Brightness=[byte]$n} | Out-Null")
+    return f"{read}; {new}; {write}; Write-Output $n"
 
 
 def normalise(name):
@@ -113,6 +130,15 @@ class WindowsBackend:
     def lock(self):
         return bool(self.user32.LockWorkStation())
 
+    def brightness(self, delta=None, level=None):
+        """Laptop screens only (Windows can't set most external monitors this way). Returns the new level or None."""
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", brightness_script(delta, level)],
+                           capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
+        try:
+            return int(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return None
+
     def shutdown(self, args):
         return subprocess.run(["shutdown", *args], capture_output=True, text=True, creationflags=NO_WINDOW).returncode
 
@@ -183,7 +209,7 @@ class Desktop:
         action = body.get("action")
         handler = {
             "open_app": self._open_app, "close_app": self._close_app, "open_folder": self._open_folder,
-            "media": self._media, "screenshot": self._screenshot, "lock": self._lock,
+            "media": self._media, "brightness": self._brightness, "screenshot": self._screenshot, "lock": self._lock,
             "power": self._power, "status": self._status,
         }.get(action)
         if not handler:
@@ -263,6 +289,25 @@ class Desktop:
             return {"ok": True, "command": cmd}, 200
         tap({"mute": VK_MUTE, "play_pause": VK_PLAY_PAUSE, "next_track": VK_NEXT, "previous_track": VK_PREV}[cmd])
         return {"ok": True, "command": cmd}, 200
+
+    def _brightness(self, body):
+        cmd = body.get("command")
+        if cmd not in BRIGHTNESS_COMMANDS:
+            return {"error": f"Unknown brightness command. Use one of: {', '.join(BRIGHTNESS_COMMANDS)}."}, 200
+        if cmd == "set_brightness":
+            try:
+                level = min(max(int(body.get("level")), 0), 100)
+            except (TypeError, ValueError):
+                return {"error": "set_brightness needs a level from 0 to 100."}, 200
+            new = self.backend.brightness(level=level)
+        elif cmd == "get_brightness":
+            new = self.backend.brightness()
+        else:
+            amount = min(max(int(body.get("amount") or 10), 1), 100)
+            new = self.backend.brightness(delta=amount if cmd == "brightness_up" else -amount)
+        if new is None:
+            return {"error": "I can't change the brightness of this screen. It works on laptop screens, but usually not on external monitors."}, 200
+        return {"ok": True, "command": cmd, "level_percent": new}, 200
 
     def _screenshot(self, body):
         folder = self.backend.folder("screenshots")
