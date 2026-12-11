@@ -1,0 +1,21 @@
+# Secrets: never upload keys
+.env
+*.key
+keys.txt
+notes.txt
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Editor and system files
+.vscode/
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Large files (put demo videos on YouTube instead)
+*.mp4
+*.mov

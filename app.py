@@ -1,0 +1,225 @@
+"""
+J.A.R.V.I.S. — backend server (Flask)
+
+What it does
+  * Serves the Jarvis website from the /public folder.
+  * Keeps your API keys secret in a .env file. The browser never sees them.
+  * /api/chat  -> forwards the conversation to Groq (the AI brain)
+  * /api/tts   -> forwards text to ElevenLabs (the voice) and returns audio
+  * Optional ACCESS_CODE so only people you trust can use your keys.
+  * Per-visitor hourly limits so nobody can burn through your free quota.
+
+Run locally:   python app.py   then open http://127.0.0.1:5000
+On Render:     gunicorn app:app
+"""
+import hmac
+import json
+import os
+import re
+import time
+from collections import defaultdict, deque
+
+import requests
+from dotenv import load_dotenv
+from flask import Flask, Response, jsonify, request, send_from_directory
+
+load_dotenv()  # reads .env (on Render, the keys come from Environment Variables instead)
+
+# ---------------------------------------------------------------- settings
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb").strip()
+ACCESS_CODE = os.getenv("ACCESS_CODE", "").strip()
+CHAT_LIMIT_PER_HOUR = int(os.getenv("CHAT_LIMIT_PER_HOUR", "60"))
+TTS_LIMIT_PER_HOUR = int(os.getenv("TTS_LIMIT_PER_HOUR", "40"))
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+
+# Only these models may be requested through your key
+ALLOWED_MODELS = {
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "llama-3.1-8b-instant",
+}
+MAX_MESSAGES = 30
+MAX_CHAT_CHARS = 40_000   # total size of one conversation sent to Groq
+MAX_TTS_CHARS = 1_500     # longest text turned into speech in one request
+VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{10,40}$")
+
+app = Flask(__name__, static_folder="public", static_url_path="")
+
+
+# ---------------------------------------------------------------- helpers
+def error(message, status, headers=None):
+    """Errors use the same shape as Groq's, so the website can read them the same way."""
+    return jsonify(error={"message": message}), status, headers or {}
+
+
+def client_ip():
+    """Best guess at the visitor's IP address behind Render's proxy (used only for rate limits)."""
+    for header in ("CF-Connecting-IP", "True-Client-IP"):
+        if request.headers.get(header):
+            return request.headers[header].strip()
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    return forwarded.split(",")[0].strip() or request.remote_addr or "unknown"
+
+
+_hits = defaultdict(deque)  # (bucket, ip) -> timestamps of recent requests
+
+
+def seconds_until_allowed(bucket, limit):
+    """Simple sliding-window limit: at most `limit` requests per hour per visitor."""
+    now = time.time()
+    q = _hits[(bucket, client_ip())]
+    while q and now - q[0] > 3600:
+        q.popleft()
+    if len(q) >= limit:
+        return int(3600 - (now - q[0])) + 1
+    q.append(now)
+    return 0
+
+
+def access_denied():
+    """If ACCESS_CODE is set, every API request must send the same code."""
+    if not ACCESS_CODE:
+        return None
+    sent = request.headers.get("X-Access-Code", "")
+    if not hmac.compare_digest(sent.encode(), ACCESS_CODE.encode()):
+        return error("Access code required", 403)
+    return None
+
+
+def limit_response(wait):
+    return error(
+        f"Hourly limit reached for this visitor. Try again in {max(1, wait // 60)} min.",
+        429,
+        {"Retry-After": str(wait), "X-Jarvis-Limit": "1"},
+    )
+
+
+# ---------------------------------------------------------------- pages
+@app.get("/")
+def home():
+    return send_from_directory(app.static_folder, "index.html")
+
+
+# ---------------------------------------------------------------- API
+@app.get("/api/status")
+def status():
+    """Tells the website what this server can do. Never includes the keys themselves."""
+    return jsonify(
+        server=True,
+        groq=bool(GROQ_API_KEY),
+        eleven=bool(ELEVENLABS_API_KEY),
+        voiceId=ELEVENLABS_VOICE_ID if ELEVENLABS_API_KEY else None,
+        needsCode=bool(ACCESS_CODE),
+        chatLimit=CHAT_LIMIT_PER_HOUR,
+    )
+
+
+@app.post("/api/check-code")
+def check_code():
+    denied = access_denied()
+    return denied if denied else jsonify(ok=True)
+
+
+@app.post("/api/chat")
+def chat():
+    denied = access_denied()
+    if denied:
+        return denied
+    if not GROQ_API_KEY:
+        return error("This server has no GROQ_API_KEY set", 503)
+
+    body = request.get_json(silent=True) or {}
+    model = body.get("model")
+    messages = body.get("messages")
+    if model not in ALLOWED_MODELS:
+        return error("Model not allowed", 400)
+    if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
+        return error("Invalid messages", 400)
+    if len(json.dumps(messages)) > MAX_CHAT_CHARS:
+        return error("Conversation too long", 413)
+
+    wait = seconds_until_allowed("chat", CHAT_LIMIT_PER_HOUR)
+    if wait:
+        return limit_response(wait)
+
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": min(max(float(body.get("temperature", 0.7)), 0), 1.5),
+        "max_completion_tokens": min(int(body.get("max_completion_tokens", 800)), 1024),
+    }
+    if body.get("reasoning_effort") in ("low", "medium", "high"):
+        payload["reasoning_effort"] = body["reasoning_effort"]
+
+    try:
+        r = requests.post(
+            GROQ_URL,
+            json=payload,
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=60,
+        )
+    except requests.RequestException:
+        return error("The server could not reach Groq", 502)
+
+    headers = {}
+    if r.headers.get("retry-after"):
+        headers["Retry-After"] = r.headers["retry-after"]
+    if r.status_code == 401:  # the key in .env is wrong — say so clearly
+        return error("The server's GROQ_API_KEY was rejected by Groq", 401)
+    return Response(r.content, status=r.status_code, headers=headers,
+                    content_type=r.headers.get("content-type", "application/json"))
+
+
+@app.post("/api/tts")
+def tts():
+    denied = access_denied()
+    if denied:
+        return denied
+    if not ELEVENLABS_API_KEY:
+        return error("This server has no ELEVENLABS_API_KEY set", 503)
+
+    body = request.get_json(silent=True) or {}
+    text = str(body.get("text", "")).strip()[:MAX_TTS_CHARS]
+    if not text:
+        return error("No text", 400)
+    voice_id = str(body.get("voiceId") or ELEVENLABS_VOICE_ID)
+    if not VOICE_ID_RE.match(voice_id):
+        return error("Invalid voice ID", 400)
+
+    wait = seconds_until_allowed("tts", TTS_LIMIT_PER_HOUR)
+    if wait:
+        return limit_response(wait)
+
+    try:
+        r = requests.post(
+            ELEVENLABS_URL.format(voice_id=voice_id),
+            json={
+                "text": text,
+                "model_id": "eleven_flash_v2_5",
+                "voice_settings": {"stability": 0.45, "similarity_boost": 0.8},
+            },
+            headers={"xi-api-key": ELEVENLABS_API_KEY, "Accept": "audio/mpeg"},
+            timeout=60,
+        )
+    except requests.RequestException:
+        return error("The server could not reach ElevenLabs", 502)
+
+    if r.status_code != 200:
+        return Response(r.content, status=r.status_code,
+                        content_type=r.headers.get("content-type", "application/json"))
+    return Response(r.content, mimetype="audio/mpeg")
+
+
+if __name__ == "__main__":
+    print("\n  J.A.R.V.I.S. server running")
+    print("  Open  http://127.0.0.1:5000  in Chrome or Edge\n")
+    print(f"  Groq key:       {'loaded' if GROQ_API_KEY else 'MISSING (add GROQ_API_KEY to .env)'}")
+    print(f"  ElevenLabs key: {'loaded' if ELEVENLABS_API_KEY else 'not set (browser voice will be used)'}")
+    print(f"  Access code:    {'ON' if ACCESS_CODE else 'off'}\n")
+    app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5000")), debug=False)
