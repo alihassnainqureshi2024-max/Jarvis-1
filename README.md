@@ -23,6 +23,7 @@ The website is plain HTML, CSS and JavaScript. A small **Python Flask server** k
 | 💾 **Memory** | *"Remember that my exam is on Monday"* — used in every future answer |
 | ⚡ **Instant commands** | Time, date, timers and "open YouTube" are answered without the AI, which saves free quota |
 | 🔐 **Secure backend** | Keys live in `.env` on the server. Optional access code + per-visitor hourly limits protect your free quota |
+| 💻 **Desktop mode** | On your own Windows laptop, Jarvis opens and closes apps, opens folders, controls volume and music, takes screenshots, locks the PC, checks the battery, and can shut down (only after you tap Confirm) |
 | 📱 **Installable app (PWA)** | Install on a laptop or phone: own window, own icon, taskbar button, opens even offline. Free, no app store |
 | 🖥️ **Orbital Command HUD** | Live dashboard: AI response-time graph, which AI models are online, words spoken, frame rate, memory, network, battery, activity trace, orbiting satellites with live labels |
 
@@ -33,6 +34,9 @@ The website is plain HTML, CSS and JavaScript. A small **Python Flask server** k
 ```
 jarvis/
 ├── app.py             Flask server: serves the website, talks to Groq + ElevenLabs
+├── desktop.py         Desktop mode: the safe, fixed list of things Jarvis may do on your PC
+├── desktop_apps.json  The apps Jarvis is allowed to open/close (edit it to add yours)
+├── Start Jarvis.bat   Double-click to run Jarvis on your laptop in Desktop mode
 ├── requirements.txt   Python packages
 ├── .env.example       Template for your keys (safe to share)
 ├── .env               YOUR KEYS (you create this; never uploaded, see .gitignore)
@@ -98,6 +102,43 @@ No keys need to be typed into the website: the server already has them.
 - **Hourly limits per visitor:** `CHAT_LIMIT_PER_HOUR` (default 60) and `TTS_LIMIT_PER_HOUR` (default 40). Each tool step is one AI call, so a question that uses a tool costs about 2 calls.
 - The server only allows the 5 Jarvis AI models, caps answer length and conversation size, and never sends the keys to the browser.
 - Never paste a key into `script.js` or any other file that goes to GitHub.
+
+---
+
+## Desktop mode (control your Windows PC)
+
+On your own laptop, Jarvis can control the computer, not just the browser.
+
+**Start it:** double-click **`Start Jarvis.bat`**. A black window starts the server (keep it open; close it to stop Jarvis) and Jarvis opens in its own window. You can also install this local version as an app; it is called **Jarvis PC**.
+
+| Say | What happens |
+|---|---|
+| "Open Notepad" / "Open VS Code" / "Open calc" | Opens the app (instantly, no AI needed) |
+| "Close Notepad" | Closes it normally, so it can still ask to save |
+| "Open my Downloads" | Opens the folder (downloads, documents, desktop, pictures, music, videos, screenshots) |
+| "Volume up" / "Set volume to 40" / "Mute the laptop" | Changes the PC's sound |
+| "Pause" / "Next song" | Controls music and videos |
+| "Take a screenshot" | Saved in Pictures → Screenshots |
+| "Lock the computer" | Locks Windows |
+| "Battery" / "PC status" | Battery, memory, free disk space, time switched on |
+| "Shut down the computer" / "Restart" | Shows a **Confirm** button; after you tap it, Windows waits 60 seconds |
+| "Cancel shutdown" | Stops it |
+| "Open calculator and set the volume to 30" | The AI chains desktop tools together |
+
+**Your apps:** Jarvis can only open apps listed in **`desktop_apps.json`**. To add one, copy a line and change it, for example:
+```json
+"steam": { "open": "steam:", "close": "steam.exe" }
+```
+`open` can be a program (`notepad.exe`), a full path, or an app link (`spotify:`). `close` is the `.exe` name from Task Manager → Details. Save the file; no restart needed.
+
+**Safety by design:**
+- Desktop mode only switches on when Jarvis runs **on your Windows computer**. On Vercel and on Mac/Linux it is off, so visitors to your website can never touch your PC.
+- The server only accepts desktop commands from the Jarvis page on the same computer. Other websites, and other devices on your Wi-Fi, are refused.
+- The AI can only pick from a fixed list of actions and the apps you listed. Nothing it writes is ever run as a command.
+- Shutdown and restart need a tap on **Confirm** and can be cancelled for 60 seconds.
+- To switch Desktop mode off, add `DESKTOP_MODE=off` to `.env`.
+
+**Start Jarvis with Windows (optional):** press **Win + R**, type `shell:startup`, press Enter, then right-click `Start Jarvis.bat` → **Show more options → Create shortcut** and move the shortcut into that folder.
 
 ---
 
@@ -195,6 +236,9 @@ Jarvis uses **function calling**. Every request includes a description of each t
 | Microphone blocked | Click the icon at the left of the address bar → allow microphone → reload |
 | Mic does nothing | Use Chrome or Edge with internet on (Firefox and Brave don't support it) |
 | "You've reached this site's hourly limit" | Raise `CHAT_LIMIT_PER_HOUR` in Vercel (tool questions use about 2 calls each) |
+| "Desktop mode is off" on your laptop | Start Jarvis with **Start Jarvis.bat** (or `py app.py`) and open `http://127.0.0.1:5000`, not the Vercel link |
+| "Couldn't find … on this computer" | The app isn't installed where `desktop_apps.json` expects. Fix its `open` entry |
+| Start Jarvis.bat closes straight away | Run `py -m pip install -r requirements.txt` once, and check `.env` is in the folder |
 | Weather says it can't find a place | Add the country: "weather in Hyderabad, Pakistan" |
 
 ---

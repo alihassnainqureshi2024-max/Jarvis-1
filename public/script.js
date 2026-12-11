@@ -171,6 +171,12 @@ function applyServerUi() {
     }
   }
   if (row) row.hidden = !server?.needsCode;
+  const dn = $('desktopNote');
+  if (dn) {
+    dn.innerHTML = desktopOn()
+      ? `<b>Desktop mode: ON.</b> Jarvis can control this PC (${server.desktop.apps.length} apps allowed — edit desktop_apps.json to change).`
+      : 'Desktop mode: off here. On your laptop, double-click <b>Start Jarvis.bat</b> to let Jarvis open apps, change the volume and more.';
+  }
 }
 
 // Live session statistics shown around the HUD (all real, measured in this browser)
@@ -265,7 +271,8 @@ function updateStatus() {
   setStat('stNet', navigator.onLine ? 'Online' : 'Offline', navigator.onLine ? 'ok' : 'bad');
   setStat('stMemory', `${memory.length} ${memory.length === 1 ? 'fact' : 'facts'}`);
   setStat('stCalls', String(usage.day === todayKey() ? usage.calls : 0));
-  setStat('stTools', stats.tools ? `${TOOLS.length} · ${stats.tools} used` : `${TOOLS.length} ready`, 'ok');
+  const toolCount = activeTools().length;
+  setStat('stTools', `${toolCount}${desktopOn() ? ' + PC' : ''} · ${stats.tools ? `${stats.tools} used` : 'ready'}`, 'ok');
 
   $('wakeBtn').classList.toggle('on', !!settings.wakeWord);
   $('muteBtn').classList.toggle('on', !settings.muted);
@@ -957,6 +964,17 @@ async function handleInput(raw) {
   if (local) {
     if (local.silent) { resumeWakeListening(); return; }
     stats.local++;
+    if (local.desktop) {
+      const box = document.createElement('div');
+      box.className = 'msg-actions';
+      const result = await runTool(local.desktop.tool, local.desktop.args, box);
+      const reply = desktopReply(local.desktop.tool, local.desktop.args, result);
+      log(result.error ? 'system' : 'jarvis', reply, { extra: box.childElementCount ? box : null, meta: 'DESKTOP' });
+      updateStatus();
+      await speak(reply);
+      resumeWakeListening();
+      return;
+    }
     const extra = runActions(local.actions || []);
     log('jarvis', local.reply, { extra });
     updateStatus();
@@ -1062,6 +1080,38 @@ function localCommand(raw) {
   if (/^(?:unmute|voice on|talk to me|speak)$/.test(t)) {
     settings.muted = false; saveSettings();
     return { reply: `Voice back online, ${addr()}.` };
+  }
+
+  // Desktop mode: instant PC control (only when running on the user's laptop)
+  if (desktopOn()) {
+    const D = (tool, args = {}) => ({ desktop: { tool, args } });
+    m = t.match(/^(?:open|launch|start|run)\s+(.+)$/);
+    if (m) {
+      const f = t.startsWith('open') && /^(?:my |the )?(downloads|documents|desktop|pictures|music|videos|screenshots|home)(?: folder)?$/.exec(m[1]);
+      if (f) return D('desktop_open_folder', { folder: f[1] });
+      const app = findDesktopApp(m[1]);
+      if (app) return D('desktop_open_app', { app: app.name });
+    }
+    m = t.match(/^(?:close|quit|exit|shut)\s+(.+?)(?:\s+down)?$/);
+    if (m && !/^(?:down|the (?:pc|computer|laptop))/.test(m[1])) {
+      const app = findDesktopApp(m[1]);
+      if (app) return D('desktop_close_app', { app: app.name });
+    }
+    m = t.match(/^(?:turn (?:the )?volume (up|down)|volume (up|down)|turn it (up|down)|(louder)|(quieter|softer))$/);
+    if (m) return D('desktop_media', { command: (m[1] || m[2] || m[3] || (m[4] ? 'up' : 'down')) === 'up' ? 'volume_up' : 'volume_down' });
+    m = t.match(/^(?:set (?:the )?)?volume (?:to |at )?(\d{1,3})(?:\s*%| percent)?$/);
+    if (m) return D('desktop_media', { command: 'set_volume', level: Number(m[1]) });
+    m = t.match(/^(mute|unmute) (?:the )?(?:pc|computer|laptop|sound|volume|audio|system|speakers?)$/);
+    if (m) return D('desktop_media', { command: m[1] });
+    if (/^(?:pause|play|resume)(?: the)?(?: music| song| video| media)?$/.test(t)) return D('desktop_media', { command: 'play_pause' });
+    if (/^(?:(?:next|skip)(?: the)?(?: song| track)?|skip this(?: song| track)?)$/.test(t)) return D('desktop_media', { command: 'next_track' });
+    if (/^(?:previous|last|go back a)(?: song| track)$/.test(t)) return D('desktop_media', { command: 'previous_track' });
+    if (/^(?:take (?:a )?)?screen ?shot$|^capture (?:the |my )?screen$/.test(t)) return D('desktop_screenshot');
+    if (/^lock (?:the |my )?(?:pc|computer|laptop|screen|system|windows)$/.test(t)) return D('desktop_lock');
+    if (/^cancel (?:the )?(?:shut ?down|restart|reboot)$/.test(t)) return D('desktop_power', { action: 'cancel' });
+    m = t.match(/^(shut ?down|turn off|power off|restart|reboot)(?: the| my)?(?: pc| computer| laptop| system)?$/);
+    if (m) return D('desktop_power', { action: /^(restart|reboot)/.test(m[1]) ? 'restart' : 'shutdown' });
+    if (/^(?:battery(?: status| level)?|how much battery(?: is left| do i have)?|(?:pc|system|computer|laptop) status)$/.test(t)) return D('desktop_status');
   }
 
   // Opening websites: "open youtube", "go to wikipedia.org"
@@ -1219,10 +1269,12 @@ function clearConversation() {
 const TOOL_LABELS = {
   get_weather: 'WEATHER', wikipedia_lookup: 'WIKIPEDIA', calculate: 'CALCULATOR', get_time: 'WORLD TIME',
   open_website: 'BROWSER', search_google: 'SEARCH', play_youtube: 'YOUTUBE', set_timer: 'TIMER', remember_fact: 'MEMORY',
+  desktop_open_app: 'OPEN APP', desktop_close_app: 'CLOSE APP', desktop_open_folder: 'FOLDER', desktop_media: 'SOUND',
+  desktop_screenshot: 'SCREENSHOT', desktop_lock: 'LOCK', desktop_power: 'POWER', desktop_status: 'PC STATUS',
 };
 const toolDef = (name, description, properties, required) => ({
   type: 'function',
-  function: { name, description, parameters: { type: 'object', properties, required } },
+  function: { name, description, parameters: { type: 'object', properties, ...(required?.length ? { required } : {}) } },
 });
 const TOOLS = [
   toolDef('get_weather', 'Get the current weather plus the forecast for today and tomorrow for a city or place. Use it for any question about weather, temperature, rain or wind.',
@@ -1244,6 +1296,118 @@ const TOOLS = [
   toolDef('remember_fact', 'Save a fact about the user to long-term memory. Only use it when the user asks you to remember something.',
     { fact: { type: 'string', description: 'The fact from the user\'s point of view, e.g. "my exam is on Monday"' } }, ['fact']),
 ];
+
+/* ---------------------------- Desktop mode ----------------------------
+   When Jarvis runs from your own Windows laptop ("Start Jarvis.bat"), the
+   server can control the PC. The website on Vercel never gets these tools. */
+const MEDIA_COMMANDS = ['volume_up', 'volume_down', 'set_volume', 'mute', 'unmute', 'play_pause', 'next_track', 'previous_track'];
+const desktopOn = () => !!server?.desktop?.enabled;
+const activeTools = () => (desktopOn() ? [...TOOLS, ...desktopTools()] : TOOLS);
+
+function normaliseApp(name) {
+  let w = String(name || '').toLowerCase().replace(/[-_]/g, ' ').split(/\s+/).filter(Boolean);
+  while (w.length && ['the', 'my', 'a'].includes(w[0])) w = w.slice(1);
+  if (w.length > 1 && ['app', 'application', 'program'].includes(w[w.length - 1])) w = w.slice(0, -1);
+  return w.join(' ');
+}
+
+function findDesktopApp(name) {
+  if (!desktopOn()) return null;
+  const n = normaliseApp(name);
+  return server.desktop.apps.find((a) => a.name === n || a.aliases.includes(n)) || null;
+}
+
+function desktopTools() {
+  const d = server?.desktop;
+  if (!d?.enabled) return [];
+  const names = d.apps.map((a) => a.name);
+  return [
+    toolDef('desktop_open_app', `Open an app on the user's Windows PC. Only these apps are allowed: ${names.join(', ')}.`,
+      { app: { type: 'string', enum: names, description: 'App name from the allowed list' } }, ['app']),
+    toolDef('desktop_close_app', 'Close an app on the user\'s PC. The app may still ask to save work.',
+      { app: { type: 'string', enum: names } }, ['app']),
+    toolDef('desktop_open_folder', 'Open one of the user\'s folders in File Explorer.',
+      { folder: { type: 'string', enum: d.folders } }, ['folder']),
+    toolDef('desktop_media', 'Control the PC\'s sound and music: volume up or down, set the volume to a level, mute, unmute, play/pause, next or previous track.',
+      {
+        command: { type: 'string', enum: MEDIA_COMMANDS },
+        amount: { type: 'integer', description: 'For volume_up / volume_down: how many percent to change (default 10)' },
+        level: { type: 'integer', description: 'For set_volume: the new volume from 0 to 100' },
+      }, ['command']),
+    toolDef('desktop_screenshot', 'Take a screenshot of the whole screen. Windows saves it in Pictures > Screenshots.', {}, []),
+    toolDef('desktop_lock', 'Lock the PC. The user needs their PIN or password to get back in.', {}, []),
+    toolDef('desktop_power', 'Shut down or restart the PC, or cancel a planned shutdown/restart. Shutdown and restart only happen after the user taps Confirm on screen, and then 60 seconds later.',
+      { action: { type: 'string', enum: ['shutdown', 'restart', 'cancel'] } }, ['action']),
+    toolDef('desktop_status', 'Check the PC\'s battery, memory use, free disk space and how long it has been switched on.', {}, []),
+  ];
+}
+
+async function callDesktop(body) {
+  try {
+    const res = await fetch('/api/desktop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Jarvis-Desktop': '1', 'X-Access-Code': settings.accessCode || '' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    const err = typeof data.error === 'object' ? data.error?.message : data.error;
+    if (!res.ok) return { error: err || `The desktop request failed (HTTP ${res.status}).` };
+    return data;
+  } catch {
+    return { error: 'I lost the connection to the desktop server. Is the Start Jarvis window still open?' };
+  }
+}
+
+function powerButtons(box, mode) {
+  const yes = document.createElement('button');
+  yes.type = 'button';
+  yes.className = 'chip-btn danger';
+  yes.textContent = `⚠ Confirm ${mode}`;
+  const no = document.createElement('button');
+  no.type = 'button';
+  no.className = 'chip-btn';
+  no.textContent = 'Not now';
+  const done = () => { yes.disabled = true; no.disabled = true; };
+  yes.addEventListener('click', async () => {
+    done();
+    const r = await callDesktop({ action: 'power', mode, confirmed: true });
+    const msg = r.error || `${mode === 'shutdown' ? 'Shutting down' : 'Restarting'} in ${r.in_seconds} seconds, ${addr()}. Say "cancel shutdown" to stop it.`;
+    log(r.error ? 'system' : 'jarvis', msg);
+    speak(msg);
+  });
+  no.addEventListener('click', () => { done(); log('jarvis', `Very well, ${addr()}. Nothing will happen.`); });
+  setTimeout(done, 120e3); // the offer expires after 2 minutes
+  box.append(yes, no);
+}
+
+function describePc(r) {
+  const parts = [];
+  if (r.battery) parts.push(`Battery ${r.battery.percent} percent${r.battery.charging ? ', charging' : ''}`);
+  if (r.memory) parts.push(`memory ${r.memory.used_percent} percent used`);
+  if (r.disk) parts.push(`${Math.round(r.disk.free_gb)} gigabytes free`);
+  if (r.uptime) parts.push(`switched on for ${r.uptime.replace(' h ', ' hours ').replace(' min', ' minutes')}`);
+  return parts.length ? cap(parts.join(', ')) + '.' : 'All systems normal.';
+}
+
+// What Jarvis says after an instant desktop command (no AI needed)
+function desktopReply(tool, args, r) {
+  if (r.error) return r.error;
+  switch (tool) {
+    case 'desktop_open_app': return `Opening ${r.app}, ${addr()}.`;
+    case 'desktop_close_app': return `Closing ${r.app}.`;
+    case 'desktop_open_folder': return `Opening your ${r.folder} folder.`;
+    case 'desktop_media': return {
+      volume_up: 'Volume up.', volume_down: 'Volume down.', set_volume: `Volume set to ${r.level_percent} percent.`,
+      mute: 'Sound muted.', unmute: 'Sound back on.', play_pause: 'Done.', next_track: 'Next track.', previous_track: 'Previous track.',
+    }[r.command] || 'Done.';
+    case 'desktop_screenshot': return `Screenshot saved in your Screenshots folder, ${addr()}.`;
+    case 'desktop_lock': return 'Locking the computer.';
+    case 'desktop_power': return r.cancelled ? `Cancelled, ${addr()}. The computer stays on.`
+      : `Tap Confirm to ${args.action}, ${addr()}. It happens 60 seconds after you confirm.`;
+    case 'desktop_status': return describePc(r);
+    default: return 'Done.';
+  }
+}
 
 // Weather codes used by Open-Meteo (WMO standard)
 const WMO = {
@@ -1481,6 +1645,49 @@ async function runTool(name, rawArgs, box) {
         if (ok) chip(box, '✓ Saved to memory');
         return { ok };
       }
+      case 'desktop_open_app':
+      case 'desktop_close_app': {
+        if (!desktopOn()) return { error: 'Desktop mode is off. It works when Jarvis runs from the user\'s laptop with Start Jarvis.bat.' };
+        const r = await callDesktop({ action: name === 'desktop_open_app' ? 'open_app' : 'close_app', app: args.app });
+        if (!r.error) chip(box, `${name === 'desktop_open_app' ? '🖥 Opened' : '✕ Closed'} ${r.app}`);
+        return r;
+      }
+      case 'desktop_open_folder':
+      case 'desktop_media':
+      case 'desktop_screenshot':
+      case 'desktop_lock':
+      case 'desktop_status': {
+        if (!desktopOn()) return { error: 'Desktop mode is off. It works when Jarvis runs from the user\'s laptop with Start Jarvis.bat.' };
+        const body = {
+          desktop_open_folder: { action: 'open_folder', folder: args.folder },
+          desktop_media: { action: 'media', command: args.command, amount: args.amount, level: args.level },
+          desktop_screenshot: { action: 'screenshot' },
+          desktop_lock: { action: 'lock' },
+          desktop_status: { action: 'status' },
+        }[name];
+        const r = await callDesktop(body);
+        if (!r.error) {
+          chip(box, {
+            desktop_open_folder: `📁 ${cap(String(r.folder))}`,
+            desktop_media: `🔊 ${String(r.command || '').replace(/_/g, ' ')}${r.level_percent != null ? ` · ${r.level_percent}%` : ''}`,
+            desktop_screenshot: '📸 Screenshot saved',
+            desktop_lock: '🔒 PC locked',
+            desktop_status: `💻 ${r.battery ? `${r.battery.percent}%${r.battery.charging ? ' ⚡' : ''} · ` : ''}RAM ${r.memory?.used_percent ?? '?'}% · ${Math.round(r.disk?.free_gb ?? 0)} GB free`,
+          }[name]);
+        }
+        return r;
+      }
+      case 'desktop_power': {
+        if (!desktopOn()) return { error: 'Desktop mode is off. It works when Jarvis runs from the user\'s laptop with Start Jarvis.bat.' };
+        if (args.action === 'cancel') {
+          const r = await callDesktop({ action: 'power', mode: 'cancel' });
+          if (!r.error) chip(box, '✓ Shutdown cancelled');
+          return r;
+        }
+        if (!['shutdown', 'restart'].includes(args.action)) return { error: 'action must be shutdown, restart or cancel' };
+        powerButtons(box, args.action);
+        return { status: 'waiting_for_user', note: `Nothing has happened yet. Tell the user to tap the Confirm ${args.action} button on screen; it then happens 60 seconds later.` };
+      }
       default:
         return { error: `There is no tool called ${name}.` };
     }
@@ -1519,6 +1726,9 @@ You are an agent with tools. Use them whenever they help, and never guess facts 
 You may use several tools one after another, for example check the weather and then set a reminder.
 Only claim an action happened if its tool returned ok. After using tools, give a short spoken answer and never read out web addresses.
 ${settings.city ? `The user's home city is ${settings.city}. Use it for weather when no place is named.` : ''}
+${desktopOn()
+    ? 'DESKTOP MODE IS ON: you are running on the user\'s own Windows PC and can control it with the desktop_ tools: open or close apps from the allowed list, open folders, volume and music, screenshots, lock, PC status, and shutdown or restart (only after the user taps Confirm on screen). If an app is not on the list, say they can add it to desktop_apps.json.'
+    : 'Desktop control is OFF in this version. If the user asks you to open a program on their computer, change its volume, take a screenshot or lock it, explain that this works in Desktop mode: double-click "Start Jarvis.bat" on their laptop.'}
 
 ${mem}`;
 }
@@ -1562,7 +1772,7 @@ async function callGroq(messages, toolMode = 'auto') {
   for (const model of candidates) {
     const body = { model, messages, temperature: 0.7, max_completion_tokens: 800 };
     if (model.startsWith('openai/gpt-oss')) body.reasoning_effort = 'low';
-    if (toolMode) { body.tools = TOOLS; body.tool_choice = toolMode; }
+    if (toolMode) { body.tools = activeTools(); body.tool_choice = toolMode; }
 
     let res;
     const t0 = performance.now();
@@ -2210,6 +2420,7 @@ function renderModes() {
     ['LISTEN', state === 'listening', true],
     ['THINK', state === 'thinking' && !stats.toolNow, true],
     ['AGENT TOOLS', !!stats.toolNow, true],
+    ['DESKTOP', desktopOn()],
     ['SPEAK', state === 'speaking', true],
     ['WAKE WORD', !!settings.wakeWord],
     ['VOICE OUT', !settings.muted],
@@ -2252,7 +2463,7 @@ function updateHud() {
 
   // Top bar + planetary scan (time zone, UTC offset, connection, day cycle)
   setText('topNet', navigator.onLine ? 'ONLINE' : 'OFFLINE');
-  setText('topChannel', server ? (location.protocol === 'https:' ? 'SERVER · TLS' : 'SERVER') : location.protocol === 'https:' ? 'ENCRYPTED' : 'LOCAL');
+  setText('topChannel', desktopOn() ? 'DESKTOP · PC' : server ? (location.protocol === 'https:' ? 'SERVER · TLS' : 'SERVER') : location.protocol === 'https:' ? 'ENCRYPTED' : 'LOCAL');
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'LOCAL';
   const off = -d.getTimezoneOffset();
   const offTxt = `UTC ${off >= 0 ? '+' : '−'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}`;

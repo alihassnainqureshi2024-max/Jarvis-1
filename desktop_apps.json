@@ -1,0 +1,35 @@
+{
+  "_help": [
+    "These are the ONLY apps Jarvis may open or close in Desktop mode. You can edit this list.",
+    "open: a program name (notepad.exe), a full path, or an app link (spotify:). A list means: try each until one works.",
+    "close: the program's .exe name as shown in Task Manager > Details. Leave it out if Jarvis should never close the app.",
+    "aliases: other names you might say for it.",
+    "Example of adding your own:  \"steam\": { \"open\": \"steam:\", \"close\": \"steam.exe\" }",
+    "Save the file. No restart needed."
+  ],
+  "apps": {
+    "notepad": { "open": "notepad.exe", "close": "notepad.exe" },
+    "calculator": { "open": "calc.exe", "close": "CalculatorApp.exe", "aliases": ["calc"] },
+    "paint": { "open": "mspaint.exe", "close": "mspaint.exe", "aliases": ["ms paint"] },
+    "file explorer": { "open": "explorer.exe", "aliases": ["explorer", "files", "my files", "this pc"] },
+    "task manager": { "open": "taskmgr.exe" },
+    "settings": { "open": "ms-settings:", "close": "SystemSettings.exe", "aliases": ["windows settings", "pc settings"] },
+    "snipping tool": { "open": "ms-screenclip:", "aliases": ["snip", "screen snip"] },
+    "camera": { "open": "microsoft.windows.camera:", "close": "WindowsCamera.exe" },
+    "clock": { "open": "ms-clock:", "aliases": ["alarms", "stopwatch"] },
+    "microsoft store": { "open": "ms-windows-store:", "aliases": ["store"] },
+    "control panel": { "open": "control.exe" },
+    "chrome": { "open": "chrome.exe", "aliases": ["google chrome"] },
+    "edge": { "open": "msedge.exe", "aliases": ["microsoft edge"] },
+    "vs code": {
+      "open": ["%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe", "%ProgramFiles%\\Microsoft VS Code\\Code.exe"],
+      "close": "Code.exe",
+      "aliases": ["vscode", "visual studio code", "code"]
+    },
+    "word": { "open": "winword.exe", "close": "WINWORD.EXE", "aliases": ["microsoft word", "ms word"] },
+    "excel": { "open": "excel.exe", "close": "EXCEL.EXE", "aliases": ["microsoft excel", "ms excel"] },
+    "powerpoint": { "open": "powerpnt.exe", "close": "POWERPNT.EXE", "aliases": ["microsoft powerpoint", "ms powerpoint"] },
+    "spotify": { "open": ["%APPDATA%\\Spotify\\Spotify.exe", "spotify:"], "close": "Spotify.exe" },
+    "whatsapp": { "open": "whatsapp:", "aliases": ["whatsapp desktop"] }
+  }
+}

@@ -448,6 +448,11 @@ body.chat-collapsed .chat { flex: none; min-height: 0; }
 .msg-actions a, .msg-actions .chip { font: 11px var(--mono); color: var(--cyan); border: 1px solid var(--line); padding: 2px 7px; text-decoration: none; }
 .msg-actions a:hover { background: rgba(18, 111, 124, 0.25); }
 .msg-actions a.blocked { color: var(--orange); border-color: rgba(255, 139, 50, 0.5); }
+.msg-actions .chip-btn { font: 600 11px var(--mono); letter-spacing: 0.06em; color: var(--cyan); background: rgba(18, 111, 124, 0.18); border: 1px solid var(--line); padding: 4px 10px; cursor: pointer; }
+.msg-actions .chip-btn:hover:not(:disabled) { background: rgba(18, 111, 124, 0.4); }
+.msg-actions .chip-btn.danger { color: var(--orange); border-color: rgba(255, 139, 50, 0.6); background: rgba(255, 139, 50, 0.1); }
+.msg-actions .chip-btn.danger:hover:not(:disabled) { background: rgba(255, 139, 50, 0.25); }
+.msg-actions .chip-btn:disabled { opacity: 0.4; cursor: default; }
 .log-divider { text-align: center; font: 10px var(--mono); color: var(--muted); letter-spacing: 0.12em; }
 
 .matrix-panel { flex: none; }

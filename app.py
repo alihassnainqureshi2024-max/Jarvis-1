@@ -8,8 +8,10 @@ What it does
   * /api/tts   -> forwards text to ElevenLabs (the voice) and returns audio
   * Optional ACCESS_CODE so only people you trust can use your keys.
   * Per-visitor hourly limits so nobody can burn through your free quota.
+  * Desktop mode (desktop.py): on YOUR Windows laptop only, Jarvis can open
+    apps, folders, change the volume, take screenshots and more.
 
-Run locally:   python app.py   then open http://127.0.0.1:5000
+Run locally:   double-click "Start Jarvis.bat"  (or: py app.py, then open http://127.0.0.1:5000)
 On Vercel:     found automatically (zero-config Flask)
 """
 import hmac
@@ -18,10 +20,14 @@ import os
 import re
 import time
 from collections import defaultdict, deque
+from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, request, send_from_directory
+
+import desktop as desktop_mode
 
 load_dotenv()  # reads .env (on Vercel, the keys come from Environment Variables instead)
 
@@ -46,12 +52,13 @@ ALLOWED_MODELS = {
 }
 MAX_MESSAGES = 45         # history + tool calls and their results
 MAX_CHAT_CHARS = 60_000   # total size of one conversation sent to Groq
-MAX_TOOLS = 16            # agent tools the browser may describe to the AI
-MAX_TOOLS_CHARS = 12_000
+MAX_TOOLS = 24            # agent tools the browser may describe to the AI
+MAX_TOOLS_CHARS = 20_000
 MAX_TTS_CHARS = 1_500     # longest text turned into speech in one request
 VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{10,40}$")
 
 app = Flask(__name__, static_folder="public", static_url_path="")
+DESKTOP = desktop_mode.create()  # None on Vercel, on Mac/Linux, or with DESKTOP_MODE=off in .env
 
 
 # ---------------------------------------------------------------- helpers
@@ -94,6 +101,29 @@ def access_denied():
     return None
 
 
+def is_local_request():
+    """True only for requests made on this computer, to this server, by Jarvis's own page."""
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return False
+    host = request.host.rsplit(":", 1)[0].strip("[]")
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def desktop_denied():
+    """Desktop actions are refused unless they come from the Jarvis page running on this PC.
+    The Origin check stops other websites you visit from sending commands to your laptop."""
+    if DESKTOP is None:
+        return error("Desktop mode is off. It only works when Jarvis runs on your own Windows computer.", 404)
+    if not is_local_request():
+        return error("Desktop mode only accepts requests from this computer", 403)
+    origin = request.headers.get("Origin", "")
+    if not origin or urlparse(origin).netloc != request.host or urlparse(origin).scheme != "http":
+        return error("Desktop mode only accepts requests from the Jarvis page", 403)
+    if request.headers.get("X-Jarvis-Desktop") != "1" or not request.is_json:
+        return error("Not a Jarvis desktop request", 403)
+    return access_denied()
+
+
 def limit_response(wait):
     return error(
         f"Hourly limit reached for this visitor. Try again in {max(1, wait // 60)} min.",
@@ -119,7 +149,28 @@ def status():
         voiceId=ELEVENLABS_VOICE_ID if ELEVENLABS_API_KEY else None,
         needsCode=bool(ACCESS_CODE),
         chatLimit=CHAT_LIMIT_PER_HOUR,
+        desktop=DESKTOP.status() if DESKTOP and is_local_request() else None,
     )
+
+
+@app.get("/manifest.json")
+def manifest():
+    """On your laptop the installed app is called "Jarvis PC", so it's easy to tell apart from the website app."""
+    if DESKTOP is None or not is_local_request():
+        return send_from_directory(app.static_folder, "manifest.json")
+    data = json.loads(Path(app.static_folder, "manifest.json").read_text(encoding="utf-8"))
+    data.update(name="J.A.R.V.I.S. Desktop", short_name="Jarvis PC",
+                description="Jarvis with desktop control of this Windows PC.")
+    return jsonify(data)
+
+
+@app.post("/api/desktop")
+def desktop_action():
+    denied = desktop_denied()
+    if denied:
+        return denied
+    result, status_code = DESKTOP.run(request.get_json(silent=True) or {})
+    return jsonify(result), status_code
 
 
 @app.post("/api/check-code")
@@ -244,5 +295,6 @@ if __name__ == "__main__":
     print("  Open  http://127.0.0.1:5000  in Chrome or Edge\n")
     print(f"  Groq key:       {'loaded' if GROQ_API_KEY else 'MISSING (add GROQ_API_KEY to .env)'}")
     print(f"  ElevenLabs key: {'loaded' if ELEVENLABS_API_KEY else 'not set (browser voice will be used)'}")
-    print(f"  Access code:    {'ON' if ACCESS_CODE else 'off'}\n")
+    print(f"  Access code:    {'ON' if ACCESS_CODE else 'off'}")
+    print(f"  Desktop mode:   {'ON (Jarvis can control this PC)' if DESKTOP else 'off (needs Windows)'}\n")
     app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5000")), debug=False)

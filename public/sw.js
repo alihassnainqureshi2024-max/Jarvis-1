@@ -2,7 +2,7 @@
    Pages and files always come fresh from the internet first, so a git push
    shows up straight away. The saved copy is only used when you're offline.
    AI and voice requests (/api/...) are never saved. */
-const CACHE = 'jarvis-app-v2';  // change the number when the logo or app shell changes
+const CACHE = 'jarvis-app-v3';  // change the number when the logo or app shell changes
 const SHELL = ['/', '/style.css', '/script.js', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/favicon-32.png'];
 
 self.addEventListener('install', (event) => {
