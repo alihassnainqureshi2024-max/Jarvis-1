@@ -1751,6 +1751,48 @@ async function askBrain(text) {
   }
 }
 
+/* ---------------------------- Installable app (PWA) ---------------------------- */
+// The service worker (sw.js) lets Chrome/Edge install Jarvis as an app with its own window and icon.
+let installPrompt = null;
+const isInstalledApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function renderInstallUi(justInstalled = false) {
+  const note = $('appNote');
+  const btn = $('installBtn');
+  if (!note || !btn) return;
+  btn.hidden = !installPrompt;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (justInstalled) note.innerHTML = '<b>✓ Installed.</b> Find Jarvis in your Start menu, taskbar or home screen.';
+  else if (isInstalledApp()) note.innerHTML = '<b>✓ You are using Jarvis as an installed app.</b>';
+  else if (installPrompt) note.textContent = 'Install Jarvis to get its own window, icon and taskbar button.';
+  else if (!location.protocol.startsWith('http')) note.textContent = 'To install Jarvis, open it from your website link (not a file) in Chrome or Edge.';
+  else if (ios) note.textContent = 'On iPhone or iPad: open this page in Safari, tap Share, then "Add to Home Screen".';
+  else note.textContent = 'Use the install icon at the right end of the address bar, or the browser menu → "Install Jarvis". If you can\'t see it, Jarvis may already be installed.';
+}
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('[Jarvis] Service worker not registered:', err));
+  });
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault(); // show our own button instead of the browser's mini pop-up
+  installPrompt = e;
+  renderInstallUi();
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  renderInstallUi(true);
+});
+$('installBtn')?.addEventListener('click', async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  const { outcome } = await installPrompt.userChoice;
+  if (outcome === 'accepted') installPrompt = null;
+  renderInstallUi(outcome === 'accepted');
+});
+renderInstallUi();
+
 /* ---------------------------- Settings panel ---------------------------- */
 const form = $('settingsForm');
 

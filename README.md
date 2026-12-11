@@ -1,3 +1,5 @@
+<p align="center"><img src="public/icons/icon-512.png" alt="Jarvis logo" width="180"></p>
+
 # J.A.R.V.I.S. — Voice AI Assistant
 
 A voice AI **agent** with a sci-fi "orbital command" dashboard. You speak, it understands, decides which **tools** it needs (live weather, Wikipedia, an exact calculator, world clocks, the browser, timers, memory), uses them, and talks back. It can chain several tools to finish one request.
@@ -21,6 +23,7 @@ The website is plain HTML, CSS and JavaScript. A small **Python Flask server** k
 | 💾 **Memory** | *"Remember that my exam is on Monday"* — used in every future answer |
 | ⚡ **Instant commands** | Time, date, timers and "open YouTube" are answered without the AI, which saves free quota |
 | 🔐 **Secure backend** | Keys live in `.env` on the server. Optional access code + per-visitor hourly limits protect your free quota |
+| 📱 **Installable app (PWA)** | Install on a laptop or phone: own window, own icon, taskbar button, opens even offline. Free, no app store |
 | 🖥️ **Orbital Command HUD** | Live dashboard: AI response-time graph, which AI models are online, words spoken, frame rate, memory, network, battery, activity trace, orbiting satellites with live labels |
 
 ---
@@ -38,6 +41,9 @@ jarvis/
 ├── screenshot.png
 └── public/            The website
     ├── index.html     Layout: start screen, HUD panels, settings
+    ├── manifest.json  App name, icons and colours (makes Jarvis installable)
+    ├── sw.js          Service worker: opens fast and works offline (never stores AI requests)
+    ├── icons/         App logo in every size (small sizes show just the J) + install screenshots
     ├── style.css      The sci-fi look + layout for laptop, desktop and phone
     └── script.js      Speech in/out, agent loop + tools, AI model fallback, commands, timers, memory, live HUD
 ```
@@ -92,6 +98,20 @@ No keys need to be typed into the website: the server already has them.
 - **Hourly limits per visitor:** `CHAT_LIMIT_PER_HOUR` (default 60) and `TTS_LIMIT_PER_HOUR` (default 40). Each tool step is one AI call, so a question that uses a tool costs about 2 calls.
 - The server only allows the 5 Jarvis AI models, caps answer length and conversation size, and never sends the keys to the browser.
 - Never paste a key into `script.js` or any other file that goes to GitHub.
+
+---
+
+## Install it as an app (free)
+
+**Laptop (Windows, Chrome or Edge):** open your Jarvis link, then click the **install icon** at the right end of the address bar, or **Config → App → Install Jarvis as an app**. Jarvis gets its own window, a desktop/Start-menu icon, and can be pinned to the taskbar.
+
+**Android:** open the link in Chrome → **⋮ → Add to Home screen → Install**.
+
+**iPhone / iPad:** open the link in Safari → **Share → Add to Home Screen**.
+
+**Android app file (.apk), free:** go to [pwabuilder.com](https://www.pwabuilder.com), enter your Jarvis link, choose **Package for stores → Android**, and download the package. Install the `.apk` on your phone or share it with friends. Keep the signing key from the download safe: you need it for future updates. To hide the browser bar inside the app, put the `assetlinks.json` from the download into `public/.well-known/`. Publishing on Google Play is optional and needs a paid developer account.
+
+The app updates itself: every `git push` reaches installed copies the next time they open.
 
 ---
 

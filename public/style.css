@@ -531,6 +531,8 @@ input[type="range"] { width: 100%; accent-color: var(--cyan); }
 .help { font: 13px var(--body); color: var(--muted); margin: -4px 0 11px; line-height: 1.4; }
 .help a { color: var(--cyan); }
 .modal-card [hidden] { display: none !important; }
+.app-note { font: 500 14px var(--body); color: var(--muted); margin-bottom: 9px; line-height: 1.35; }
+.app-note b { color: var(--cyan); font-weight: 600; }
 .server-note { margin: 0 0 12px; padding: 8px 10px; border-left: 2px solid var(--cyan); background: rgba(82, 230, 239, 0.06); color: #9fd6d9; }
 .row { display: flex; gap: 12px; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 140px; }

@@ -4,7 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#03090d">
+  <meta name="description" content="Jarvis: a voice AI agent with live tools for weather, facts, maths, timers and memory.">
   <title>J.A.R.V.I.S. — Orbital Command</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="icons/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Jarvis">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700;800&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
@@ -347,6 +356,13 @@
           <label>ElevenLabs voice ID<input name="elevenVoiceId" type="text" placeholder="JBFqnCBsd6RMkjVDRZzb"></label>
           <p class="help">If ElevenLabs is unavailable or out of credits, Jarvis switches back to the browser voice.</p>
           <button type="button" id="testVoiceBtn" class="btn btn-sm">Test voice</button>
+        </fieldset>
+        <fieldset>
+          <legend>App</legend>
+          <p class="app-note" id="appNote">To install Jarvis, open it from your website link (not a file) in Chrome or Edge.</p>
+          <div class="row">
+            <button type="button" id="installBtn" class="btn btn-sm" hidden>Install Jarvis as an app</button>
+          </div>
         </fieldset>
         <fieldset>
           <legend>Data management</legend>
