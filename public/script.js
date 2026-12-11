@@ -24,6 +24,7 @@ const CONFIG = {
   elevenModel: 'eleven_flash_v2_5',        // cheapest ElevenLabs model (more speech per free credit)
   defaultElevenVoice: 'JBFqnCBsd6RMkjVDRZzb', // "George" — warm British voice
   historyLimit: 12,                         // messages of context sent to the AI
+  maxToolRounds: 4,                         // how many times the agent may use tools before answering
   memoryLimit: 50,
 };
 
@@ -33,6 +34,7 @@ const DEFAULT_SETTINGS = {
   lang: 'en-US',
   groqKey: '',
   accessCode: '',      // only needed when the server (app.py) has ACCESS_CODE set
+  city: '',            // home city, used for weather when no place is named
   elevenKey: '',
   elevenVoiceId: CONFIG.defaultElevenVoice,
   browserVoice: '',
@@ -127,7 +129,7 @@ let audioCtx = null;
 const timers = [];
 
 /* ---------------------------- Server mode ----------------------------
-   When Jarvis is opened through app.py (python app.py, or on Render), the
+   When Jarvis is opened through app.py (python app.py, or on Vercel), the
    server keeps the API keys in its .env file. The website then talks to
    /api/chat and /api/tts instead of calling Groq / ElevenLabs directly.
    A key typed into Settings still wins, so the browser-only version works too. */
@@ -180,6 +182,9 @@ const stats = {
   fps: 0, frames: 0, fpsAt: 0,
   battery: null,        // { level, charging }
   activity: new Array(160).fill(0.04),
+  tools: 0,             // tools the agent has used this session
+  lastTool: 0,
+  toolNow: '',          // name of the tool running right now, if any
 };
 
 /* ---------------------------- Small helpers ---------------------------- */
@@ -260,6 +265,7 @@ function updateStatus() {
   setStat('stNet', navigator.onLine ? 'Online' : 'Offline', navigator.onLine ? 'ok' : 'bad');
   setStat('stMemory', `${memory.length} ${memory.length === 1 ? 'fact' : 'facts'}`);
   setStat('stCalls', String(usage.day === todayKey() ? usage.calls : 0));
+  setStat('stTools', stats.tools ? `${TOOLS.length} · ${stats.tools} used` : `${TOOLS.length} ready`, 'ok');
 
   $('wakeBtn').classList.toggle('on', !!settings.wakeWord);
   $('muteBtn').classList.toggle('on', !settings.muted);
@@ -1000,7 +1006,14 @@ function localCommand(raw) {
   // Timers: "set a timer for 10 minutes", "5 minute timer", "remind me in 20 minutes to study"
   m = t.match(/(?:timer|countdown|remind me in|alarm in)\D*?(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b(?:\s+(?:to|for)\s+(.+))?/) ||
       t.match(/(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\s+timer(?:\s+(?:to|for)\s+(.+))?/);
-  if (m) {
+  // Only plain timer requests are handled instantly. Anything bigger, like
+  // "check the weather and remind me in 10 minutes", goes to the agent.
+  const timerPrefix = m ? t.slice(0, m.index).trim() : '';
+  const plainTimer = m &&
+    /^(?:(?:set|start|make|create|put on|give me|set me|start me)(?: up)?(?: an?| me an?)?)?$/.test(timerPrefix) &&
+    (m[3] || m.index + m[0].length === t.length) &&
+    !/\b(?:if|unless|then|whether)\b| and (?:also )?(?:check|tell|search|open|play|look|find|what|how|show|calculate|google)\b/.test(m[3] || '');
+  if (plainTimer) {
     const n = parseFloat(m[1]);
     const unit = m[2].startsWith('h') ? 'hour' : m[2].startsWith('m') ? 'minute' : 'second';
     const secs = Math.round(n * { hour: 3600, minute: 60, second: 1 }[unit]);
@@ -1198,6 +1211,288 @@ function clearConversation() {
 }
 
 /* ---------------------------- Brain (Groq) ---------------------------- */
+/* ====================================================================
+   AGENT TOOLS — real function calling
+   The AI decides which tool it needs, Jarvis runs it in the browser and sends
+   the result back, then the AI writes its answer. It may chain several tools.
+   ==================================================================== */
+const TOOL_LABELS = {
+  get_weather: 'WEATHER', wikipedia_lookup: 'WIKIPEDIA', calculate: 'CALCULATOR', get_time: 'WORLD TIME',
+  open_website: 'BROWSER', search_google: 'SEARCH', play_youtube: 'YOUTUBE', set_timer: 'TIMER', remember_fact: 'MEMORY',
+};
+const toolDef = (name, description, properties, required) => ({
+  type: 'function',
+  function: { name, description, parameters: { type: 'object', properties, required } },
+});
+const TOOLS = [
+  toolDef('get_weather', 'Get the current weather plus the forecast for today and tomorrow for a city or place. Use it for any question about weather, temperature, rain or wind.',
+    { location: { type: 'string', description: 'City or place, optionally with country, e.g. "Sukkur" or "London, UK"' } }, ['location']),
+  toolDef('wikipedia_lookup', 'Look up accurate facts on Wikipedia about a person, place, event, invention, scientific idea or any other topic. Use it for who/what/when questions and when the user wants a reliable explanation.',
+    { topic: { type: 'string', description: 'What to look up, e.g. "Alan Turing" or "photosynthesis"' } }, ['topic']),
+  toolDef('calculate', 'Evaluate a maths expression exactly. Always use this for arithmetic instead of calculating yourself. Supports + - * / ^ and brackets, sqrt, cbrt, abs, round, floor, ceil, log (base 10), ln, sin/cos/tan and asin/acos/atan in DEGREES, pi, e, and factorial with !. Write percentages as decimals: 15% of 200 is 0.15*200.',
+    { expression: { type: 'string', description: 'For example "0.175*2340" or "sqrt(144)+3^4"' } }, ['expression']),
+  toolDef('get_time', 'Get the current local time and date in another city or time zone.',
+    { timezone: { type: 'string', description: 'IANA time zone, e.g. "Europe/London", "America/New_York", "Asia/Tokyo"' } }, ['timezone']),
+  toolDef('open_website', 'Open a website in a new browser tab.',
+    { url: { type: 'string', description: 'Full address, e.g. https://www.bbc.com' } }, ['url']),
+  toolDef('search_google', 'Search Google in a new browser tab.',
+    { query: { type: 'string', description: 'What to search for' } }, ['query']),
+  toolDef('play_youtube', 'Search YouTube in a new browser tab, to play music or a video.',
+    { query: { type: 'string', description: 'Song, artist or video to find' } }, ['query']),
+  toolDef('set_timer', 'Start a countdown timer. Jarvis announces it out loud when the time is up, so also use it for reminders.',
+    { seconds: { type: 'integer', description: 'Length in seconds, at most 86400' }, label: { type: 'string', description: 'Short label, e.g. "pasta" or "study break"' } }, ['seconds']),
+  toolDef('remember_fact', 'Save a fact about the user to long-term memory. Only use it when the user asks you to remember something.',
+    { fact: { type: 'string', description: 'The fact from the user\'s point of view, e.g. "my exam is on Monday"' } }, ['fact']),
+];
+
+// Weather codes used by Open-Meteo (WMO standard)
+const WMO = {
+  0: 'clear sky', 1: 'mainly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'freezing fog',
+  51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 56: 'freezing drizzle', 57: 'freezing drizzle',
+  61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'freezing rain',
+  71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains', 80: 'light showers', 81: 'showers',
+  82: 'violent showers', 85: 'snow showers', 86: 'heavy snow showers', 95: 'thunderstorm',
+  96: 'thunderstorm with hail', 99: 'thunderstorm with heavy hail',
+};
+
+async function fetchJson(url, ms = 9000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Free weather data from open-meteo.com (no key needed)
+async function toolWeather({ location }) {
+  const place = String(location || settings.city || '').trim();
+  if (!place) return { error: 'No location was given. Ask the user which city.' };
+  const geo = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place)}&count=1&language=en&format=json`);
+  const p = geo.results?.[0];
+  if (!p) return { error: `No place called "${place}" was found.` };
+  const w = await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}` +
+    '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=2');
+  const c = w.current || {};
+  const d = w.daily || {};
+  const day = (i) => ({
+    date: d.time?.[i], condition: WMO[d.weather_code?.[i]] || 'unknown',
+    max_c: d.temperature_2m_max?.[i], min_c: d.temperature_2m_min?.[i], rain_chance_percent: d.precipitation_probability_max?.[i],
+  });
+  return {
+    place: [p.name, p.admin1, p.country].filter(Boolean).join(', '),
+    now: {
+      temperature_c: c.temperature_2m, feels_like_c: c.apparent_temperature, humidity_percent: c.relative_humidity_2m,
+      wind_kmh: c.wind_speed_10m, condition: WMO[c.weather_code] || 'unknown', daytime: !!c.is_day,
+    },
+    today: day(0),
+    tomorrow: day(1),
+  };
+}
+
+// Wikipedia: find the best article, then read its summary
+async function toolWikipedia({ topic }) {
+  const q = String(topic || '').trim();
+  if (!q) return { error: 'No topic was given.' };
+  const found = await fetchJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=1&format=json&origin=*`);
+  const title = found.query?.search?.[0]?.title;
+  if (!title) return { error: `Wikipedia has no article about "${q}".` };
+  const slug = encodeURIComponent(title.replace(/ /g, '_'));
+  const sum = await fetchJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`);
+  return {
+    title: sum.title || title,
+    summary: String(sum.extract || '').slice(0, 1500),
+    url: sum.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${slug}`,
+  };
+}
+
+// Safe calculator: a small parser, so nothing the AI writes is ever run as code
+function evaluateMath(input) {
+  const src = String(input || '').toLowerCase()
+    .replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\*\*/g, '^').replace(/,/g, '').replace(/\s+/g, '');
+  if (!src) throw new Error('empty expression');
+  const rad = (deg) => (deg * Math.PI) / 180;
+  const deg = (r) => (r * 180) / Math.PI;
+  const FUNCS = {
+    sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs, round: Math.round, floor: Math.floor, ceil: Math.ceil,
+    log: Math.log10, ln: Math.log, exp: Math.exp,
+    sin: (x) => Math.sin(rad(x)), cos: (x) => Math.cos(rad(x)), tan: (x) => Math.tan(rad(x)),
+    asin: (x) => deg(Math.asin(x)), acos: (x) => deg(Math.acos(x)), atan: (x) => deg(Math.atan(x)),
+  };
+  let i = 0;
+  const peek = () => src[i];
+  const factorial = (n) => {
+    if (n < 0 || !Number.isInteger(n) || n > 170) throw new Error('factorial needs a whole number from 0 to 170');
+    let r = 1;
+    for (let k = 2; k <= n; k++) r *= k;
+    return r;
+  };
+  function expr() {
+    let v = term();
+    while (peek() === '+' || peek() === '-') { const op = src[i++]; const r = term(); v = op === '+' ? v + r : v - r; }
+    return v;
+  }
+  function term() {
+    let v = power();
+    for (;;) {
+      const c = peek();
+      if (c === '*' || c === '/' || c === '%') {
+        i++;
+        const r = power();
+        v = c === '*' ? v * r : c === '/' ? v / r : v % r;
+      } else if (c && /[a-z(0-9.]/.test(c)) {
+        v *= power(); // implicit multiplication: 2pi, 3(4+1)
+      } else break;
+    }
+    return v;
+  }
+  function power() {
+    if (peek() === '-') { i++; return -power(); }
+    if (peek() === '+') { i++; return power(); }
+    const base = postfix();
+    if (peek() === '^') { i++; return Math.pow(base, power()); }
+    return base;
+  }
+  function postfix() {
+    let v = primary();
+    while (peek() === '!') { i++; v = factorial(v); }
+    return v;
+  }
+  function primary() {
+    if (peek() === '(') {
+      i++;
+      const v = expr();
+      if (src[i++] !== ')') throw new Error('missing closing bracket');
+      return v;
+    }
+    const num = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/.exec(src.slice(i));
+    if (num) { i += num[0].length; return parseFloat(num[0]); }
+    const word = /^[a-z]+/.exec(src.slice(i));
+    if (word) {
+      i += word[0].length;
+      if (word[0] === 'pi') return Math.PI;
+      if (word[0] === 'e') return Math.E;
+      const f = FUNCS[word[0]];
+      if (!f) throw new Error(`unknown function "${word[0]}"`);
+      if (peek() !== '(') throw new Error(`${word[0]} needs brackets, e.g. ${word[0]}(9)`);
+      i++;
+      const arg = expr();
+      if (src[i++] !== ')') throw new Error('missing closing bracket');
+      return f(arg);
+    }
+    throw new Error(`unexpected "${peek() || 'end'}"`);
+  }
+  const value = expr();
+  if (i < src.length) throw new Error(`unexpected "${src[i]}"`);
+  if (!Number.isFinite(value)) throw new Error('the result is not a finite number');
+  return Number(value.toPrecision(12));
+}
+
+function toolCalculate({ expression }) {
+  try {
+    return { expression: String(expression), result: evaluateMath(expression) };
+  } catch (err) {
+    return { error: `Could not calculate: ${err.message}` };
+  }
+}
+
+function toolTime({ timezone }) {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', hour12: true,
+    });
+    return { timezone, local_time: fmt.format(new Date()) };
+  } catch {
+    return { error: `Unknown time zone "${timezone}". Use an IANA name such as Europe/London.` };
+  }
+}
+
+function linkChip(box, text, url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.textContent = text;
+  box.append(a);
+}
+
+// Run one tool the AI asked for. Returns a plain object that is sent back to the AI.
+async function runTool(name, rawArgs, box) {
+  let args = {};
+  try {
+    args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : (rawArgs || {});
+  } catch {
+    return { error: 'The tool arguments were not valid JSON.' };
+  }
+  stats.tools++;
+  stats.lastTool = Date.now();
+  stats.toolNow = TOOL_LABELS[name] || String(name).toUpperCase();
+  updateStateText();
+  updateModules();
+  pushStream(`TOOL CALL · ${stats.toolNow}`);
+  try {
+    switch (name) {
+      case 'get_weather': {
+        const r = await toolWeather(args);
+        if (!r.error) chip(box, `☁ ${r.place.split(',')[0]} · ${Math.round(r.now.temperature_c)}°C · ${r.now.condition}`);
+        return r;
+      }
+      case 'wikipedia_lookup': {
+        const r = await toolWikipedia(args);
+        if (!r.error) linkChip(box, `≡ Wikipedia · ${r.title}`, r.url);
+        return r;
+      }
+      case 'calculate': {
+        const r = toolCalculate(args);
+        if (!r.error) chip(box, `∑ ${r.expression} = ${r.result}`);
+        return r;
+      }
+      case 'get_time': {
+        const r = toolTime(args);
+        if (!r.error) chip(box, `◷ ${String(r.timezone).split('/').pop().replace(/_/g, ' ')} · ${r.local_time}`);
+        return r;
+      }
+      case 'open_website': {
+        const url = safeUrl(args.url);
+        if (!url) return { error: 'That is not a valid web address.' };
+        openUrl(url, box);
+        return { ok: true, opened: url };
+      }
+      case 'search_google':
+        openUrl('https://www.google.com/search?q=' + encodeURIComponent(args.query || ''), box);
+        return { ok: true, searched: args.query };
+      case 'play_youtube':
+        openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(args.query || ''), box);
+        return { ok: true, searched: args.query };
+      case 'set_timer': {
+        const secs = parseInt(args.seconds, 10);
+        if (!(secs > 0 && secs <= 86400)) return { error: 'Seconds must be between 1 and 86400.' };
+        const label = String(args.label || fmtDuration(secs)).slice(0, 40);
+        startTimer(secs, label);
+        chip(box, `⏱ ${label} · ${fmtDuration(secs)}`);
+        return { ok: true, seconds: secs, label };
+      }
+      case 'remember_fact': {
+        const ok = addMemory(args.fact);
+        if (ok) chip(box, '✓ Saved to memory');
+        return { ok };
+      }
+      default:
+        return { error: `There is no tool called ${name}.` };
+    }
+  } catch (err) {
+    return { error: `The ${name} tool failed: ${err.name === 'AbortError' ? 'it timed out' : err.message || 'network error'}` };
+  } finally {
+    stats.lastTool = Date.now();
+    stats.toolNow = '';
+    updateStateText();
+  }
+}
+
 function systemPrompt() {
   const now = new Date();
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -1215,13 +1510,15 @@ Your replies are read aloud by a text-to-speech voice, so:
 - Reply in the same language the user speaks.
 - Be dry-witted but never rude, and never claim to have done something you did not do.
 
-You can control the user's browser. Add one of these action tags at the very end of your reply, only when the user asks for that action:
-[[OPEN: https://full-url]] opens a website
-[[SEARCH: query]] searches Google
-[[YOUTUBE: query]] searches YouTube, for playing music or videos
-[[TIMER: seconds | label]] starts a countdown timer
-[[REMEMBER: fact]] saves a fact about the user to long-term memory
-When you use a tag, still give a short spoken confirmation such as "Opening it now, ${addr()}."
+You are an agent with tools. Use them whenever they help, and never guess facts that a tool can check:
+- Weather, temperature or rain: get_weather.
+- Facts about people, places, history, science or any topic: wikipedia_lookup, then answer in your own words.
+- Any arithmetic or maths: calculate. Never do sums in your head.
+- The time in another city or country: get_time.
+- Opening websites, searching Google, playing videos, timers and reminders, saving memories: the matching tool.
+You may use several tools one after another, for example check the weather and then set a reminder.
+Only claim an action happened if its tool returned ok. After using tools, give a short spoken answer and never read out web addresses.
+${settings.city ? `The user's home city is ${settings.city}. Use it for weather when no place is named.` : ''}
 
 ${mem}`;
 }
@@ -1253,17 +1550,19 @@ function cooldown(model, ms) {
 }
 
 // Ask Groq. If a model is rate-limited or unavailable, fall back to the next one.
-async function callGroq(messages) {
+async function callGroq(messages, toolMode = 'auto') {
   const now = Date.now();
   const candidates = CONFIG.models.filter((m) => !(cooldowns[m] > now));
   if (!candidates.length) throw apiError('ALL_LIMITED', 'All models are cooling down');
 
   let lastError = null;
   let sawRateLimit = false;
+  let onlyToolFailures = true;
 
   for (const model of candidates) {
     const body = { model, messages, temperature: 0.7, max_completion_tokens: 800 };
     if (model.startsWith('openai/gpt-oss')) body.reasoning_effort = 'low';
+    if (toolMode) { body.tools = TOOLS; body.tool_choice = toolMode; }
 
     let res;
     const t0 = performance.now();
@@ -1282,19 +1581,34 @@ async function callGroq(messages) {
 
     if (res.ok) {
       const data = await res.json();
-      const reply = String(data?.choices?.[0]?.message?.content || '')
+      const message = data?.choices?.[0]?.message || {};
+      const reply = String(message.content || '')
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
         .trim();
-      if (!reply) { lastError = apiError('API', 'Empty reply'); continue; }
+      const wantsTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
+      if (!reply && !wantsTools) { lastError = apiError('API', 'Empty reply'); onlyToolFailures = false; continue; }
       countCall(model);
       activeModel = model;
       stats.latencies.push(Math.round(performance.now() - t0));
       if (stats.latencies.length > 24) stats.latencies.shift();
-      return { reply, model };
+      return { reply, message, model };
     }
 
     let detail = '';
-    try { detail = (await res.json())?.error?.message || ''; } catch { /* no body */ }
+    let errCode = '';
+    try {
+      const errBody = await res.json();
+      detail = errBody?.error?.message || '';
+      errCode = errBody?.error?.code || '';
+    } catch { /* no body */ }
+
+    // The model wrote a broken tool call: just let the next model try (no cooldown)
+    if (res.status === 400 && /tool_use_failed|failed to call a function|failed_generation/i.test(`${errCode} ${detail}`)) {
+      lastError = apiError('TOOL_FAILED', detail || 'Tool call failed');
+      console.warn(`[Jarvis] ${model} produced an invalid tool call. Trying next model.`);
+      continue;
+    }
+    onlyToolFailures = false;
 
     // Errors that come from our own server rather than from Groq
     if (res.status === 403 && /access code/i.test(detail)) throw apiError('ACCESS', detail);
@@ -1321,6 +1635,7 @@ async function callGroq(messages) {
   }
 
   if (sawRateLimit) throw apiError('ALL_LIMITED', lastError?.message || 'Rate limited');
+  if (onlyToolFailures && lastError?.code === 'TOOL_FAILED') throw lastError;
   throw lastError || apiError('API', 'No model answered');
 }
 
@@ -1328,7 +1643,7 @@ function friendlyError(err) {
   switch (err.code) {
     case 'INVALID_KEY':
       return usingServerBrain()
-        ? `The Groq key on my server was rejected, ${addr()}. Check GROQ_API_KEY in the .env file or on Render.`
+        ? `The Groq key on my server was rejected, ${addr()}. Check GROQ_API_KEY in the .env file or on Vercel.`
         : `My Groq API key was rejected, ${addr()}. Please check it in Settings.`;
     case 'ACCESS':
       return `This system is private, ${addr()}. Please enter the correct access code in Settings.`;
@@ -1368,19 +1683,55 @@ async function askBrain(text) {
   setState('thinking');
   history.push({ role: 'user', content: text });
 
+  const box = document.createElement('div');
+  box.className = 'msg-actions';
   try {
-    const messages = [{ role: 'system', content: systemPrompt() }, ...history];
-    const { reply, model } = await callGroq(messages);
-    const { spoken, actions } = extractActions(reply);
+    const base = [{ role: 'system', content: systemPrompt() }, ...history];
+    const convo = [...base];
+    let reply = '';
+    let model = null;
+    let toolsUsed = 0;
 
-    history.push({ role: 'assistant', content: reply });
+    // Agent loop: the AI may ask for tools; we run them and send the results back
+    for (let round = 0; ; round++) {
+      const lastRound = round >= CONFIG.maxToolRounds;
+      let res;
+      try {
+        res = await callGroq(convo, lastRound ? 'none' : 'auto');
+      } catch (err) {
+        if (err.code !== 'TOOL_FAILED') throw err;
+        res = await callGroq(base, null); // every model fumbled the tools: answer without them
+      }
+      model = res.model;
+      const calls = lastRound ? [] : (res.message.tool_calls || []).slice(0, 4);
+      if (!calls.length) { reply = res.reply; break; }
+
+      convo.push({
+        role: 'assistant',
+        content: res.message.content || '',
+        tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.function?.name, arguments: c.function?.arguments || '{}' } })),
+      });
+      for (const call of calls) {
+        const result = await runTool(call.function?.name, call.function?.arguments, box);
+        toolsUsed++;
+        convo.push({ role: 'tool', tool_call_id: call.id, name: call.function?.name, content: JSON.stringify(result).slice(0, 2500) });
+      }
+    }
+    updateStateText();
+
+    // Older-style [[TAGS]] are still understood, just in case a model writes them
+    const { spoken, actions } = extractActions(reply);
+    const tagBox = runActions(actions);
+    if (tagBox) box.append(...tagBox.childNodes);
+
+    history.push({ role: 'assistant', content: spoken || reply });
     if (history.length > CONFIG.historyLimit) history = history.slice(-CONFIG.historyLimit);
     while (history.length && history[0].role !== 'user') history.shift();
     store.set('history', history);
 
-    const extra = runActions(actions);
-    const shown = spoken || (actions.length ? `Done, ${addr()}.` : '…');
-    log('jarvis', shown, { extra, meta: shortModel(model) });
+    const shown = spoken || (box.childElementCount ? `Done, ${addr()}.` : '…');
+    const meta = shortModel(model) + (toolsUsed ? ` · ${toolsUsed} tool${toolsUsed > 1 ? 's' : ''}` : '');
+    log('jarvis', shown, { extra: box.childElementCount ? box : null, meta });
     busy = false;
     updateStatus();
     await speak(shown);
@@ -1424,7 +1775,7 @@ function updateRangeLabels() {
 function openSettings() {
   loadVoices();
   const f = form.elements;
-  for (const k of ['userName', 'address', 'lang', 'groqKey', 'accessCode', 'elevenKey', 'elevenVoiceId', 'rate', 'pitch']) {
+  for (const k of ['userName', 'address', 'city', 'lang', 'groqKey', 'accessCode', 'elevenKey', 'elevenVoiceId', 'rate', 'pitch']) {
     f[k].value = settings[k] ?? '';
   }
   f.browserVoice.value = settings.browserVoice || '';
@@ -1441,6 +1792,7 @@ function readForm() {
   return {
     userName: f.userName.value.trim(),
     address: f.address.value.trim(),
+    city: f.city.value.trim(),
     lang: f.lang.value,
     groqKey: f.groqKey.value.trim(),
     accessCode: f.accessCode.value.trim(),
@@ -1605,7 +1957,7 @@ const MODULES = [
   ['NET', () => navigator.onLine],
   ['GROQ', () => brainReady()],
   ['11L', () => cloudVoiceOn()],
-  ['WEB', () => true],
+  ['TOOL', () => Date.now() - stats.lastTool < 5000],
   ['HUD', () => true],
 ];
 const BUSY_MODULES = { listening: 'STT', thinking: 'NLP', speaking: 'TTS' };
@@ -1628,7 +1980,7 @@ function updateModules() {
   [...box.children].forEach((cell, i) => {
     const [code, isOn] = MODULES[i];
     cell.classList.toggle('on', isOn());
-    cell.classList.toggle('hot', BUSY_MODULES[state] === code);
+    cell.classList.toggle('hot', stats.toolNow ? code === 'TOOL' : BUSY_MODULES[state] === code);
   });
 }
 
@@ -1670,15 +2022,15 @@ function renderBootHw() {
 
 // Scrolling "data stream" text on the start screen
 const STREAM_TAGS = ['SYNC', 'ACK', 'RX', 'TX', 'HANDSHAKE', 'CHECKSUM', 'BUFFER', 'PING', 'VECTOR', 'CALIBRATE'];
-function pushStream() {
+function pushStream(realText) {
   const box = booted ? $('mainStream') : $('bootStream');
   if (!box || !box.offsetParent) return;
   const hex = () => Math.floor(Math.random() * 0xffff).toString(16).toUpperCase().padStart(4, '0');
   const tag = STREAM_TAGS[Math.floor(Math.random() * STREAM_TAGS.length)];
   const line = document.createElement('div');
   const r = Math.random();
-  line.className = r < 0.12 ? 'hl' : r < 0.3 ? 'ok' : '';
-  line.textContent = `${hex()} ${hex()} ${hex()}  ${tag}${r < 0.3 ? ' · OK' : ''}`;
+  line.className = realText ? 'hl' : r < 0.12 ? 'hl' : r < 0.3 ? 'ok' : '';
+  line.textContent = realText ? `${hex()} >> ${realText}` : `${hex()} ${hex()} ${hex()}  ${tag}${r < 0.3 ? ' · OK' : ''}`;
   box.append(line);
   while (box.childElementCount > 24) box.firstElementChild.remove();
 }
@@ -1799,9 +2151,9 @@ const STATE_WORDS = {
 };
 function updateStateText() {
   const w = STATE_WORDS[state] || STATE_WORDS.idle;
-  setText('topState', w[0]);
-  setText('dockState', w[1]);
-  setText('orbitalStatus', w[2]);
+  setText('topState', stats.toolNow ? 'EXECUTING' : w[0]);
+  setText('dockState', stats.toolNow ? `TOOL · ${stats.toolNow}` : w[1]);
+  setText('orbitalStatus', stats.toolNow ? `EXECUTING · ${stats.toolNow}` : w[2]);
   setText('coreState', w[3]);
   setText('coreSub', w[4]);
   setText('navState', w[0]);
@@ -1814,7 +2166,8 @@ function renderModes() {
   if (!box || !box.offsetParent) return;
   const modes = [
     ['LISTEN', state === 'listening', true],
-    ['THINK', state === 'thinking', true],
+    ['THINK', state === 'thinking' && !stats.toolNow, true],
+    ['AGENT TOOLS', !!stats.toolNow, true],
     ['SPEAK', state === 'speaking', true],
     ['WAKE WORD', !!settings.wakeWord],
     ['VOICE OUT', !settings.muted],
@@ -1933,6 +2286,7 @@ function updateHud() {
   setText('rightSector', `SECTOR ${String(d.getHours()).padStart(2, '0')}.${String(d.getMinutes()).padStart(2, '0')}.${tz.split('/').pop().toUpperCase().slice(0, 6)}`);
   setText('rightWords', stats.spoken);
   setText('rightLocal', stats.local);
+  setText('rightTools', stats.tools);
   renderModes();
 }
 

@@ -10,7 +10,7 @@ What it does
   * Per-visitor hourly limits so nobody can burn through your free quota.
 
 Run locally:   python app.py   then open http://127.0.0.1:5000
-On Render:     gunicorn app:app
+On Vercel:     found automatically (zero-config Flask)
 """
 import hmac
 import json
@@ -23,7 +23,7 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-load_dotenv()  # reads .env (on Render, the keys come from Environment Variables instead)
+load_dotenv()  # reads .env (on Vercel, the keys come from Environment Variables instead)
 
 # ---------------------------------------------------------------- settings
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
@@ -44,8 +44,10 @@ ALLOWED_MODELS = {
     "qwen/qwen3.8-27b",
     "llama-3.1-8b-instant",
 }
-MAX_MESSAGES = 30
-MAX_CHAT_CHARS = 40_000   # total size of one conversation sent to Groq
+MAX_MESSAGES = 45         # history + tool calls and their results
+MAX_CHAT_CHARS = 60_000   # total size of one conversation sent to Groq
+MAX_TOOLS = 16            # agent tools the browser may describe to the AI
+MAX_TOOLS_CHARS = 12_000
 MAX_TTS_CHARS = 1_500     # longest text turned into speech in one request
 VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{10,40}$")
 
@@ -59,7 +61,7 @@ def error(message, status, headers=None):
 
 
 def client_ip():
-    """Best guess at the visitor's IP address behind Render's proxy (used only for rate limits)."""
+    """Best guess at the visitor's IP address behind the hosting proxy (used only for rate limits)."""
     for header in ("CF-Connecting-IP", "True-Client-IP"):
         if request.headers.get(header):
             return request.headers[header].strip()
@@ -144,6 +146,22 @@ def chat():
     if len(json.dumps(messages)) > MAX_CHAT_CHARS:
         return error("Conversation too long", 413)
 
+    # Agent tools (function calling). The tools themselves run in the browser;
+    # the server only passes their descriptions to Groq.
+    tools = body.get("tools")
+    if tools is not None:
+        valid = (
+            isinstance(tools, list) and 0 < len(tools) <= MAX_TOOLS
+            and all(isinstance(t, dict) and t.get("type") == "function"
+                    and isinstance(t.get("function"), dict) and t["function"].get("name") for t in tools)
+            and len(json.dumps(tools)) <= MAX_TOOLS_CHARS
+        )
+        if not valid:
+            return error("Invalid tools", 400)
+    tool_choice = body.get("tool_choice")
+    if tool_choice is not None and tool_choice not in ("auto", "none", "required") and not isinstance(tool_choice, dict):
+        return error("Invalid tool_choice", 400)
+
     wait = seconds_until_allowed("chat", CHAT_LIMIT_PER_HOUR)
     if wait:
         return limit_response(wait)
@@ -156,6 +174,11 @@ def chat():
     }
     if body.get("reasoning_effort") in ("low", "medium", "high"):
         payload["reasoning_effort"] = body["reasoning_effort"]
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice or "auto"
+        if isinstance(body.get("parallel_tool_calls"), bool):
+            payload["parallel_tool_calls"] = body["parallel_tool_calls"]
 
     try:
         r = requests.post(

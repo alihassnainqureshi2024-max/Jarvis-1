@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. — Voice AI Assistant
 
-A voice assistant with a sci-fi "orbital command" dashboard. You speak, it understands, thinks with a free AI model and talks back. It can open websites, search, play YouTube, set timers and remember facts about you.
+A voice AI **agent** with a sci-fi "orbital command" dashboard. You speak, it understands, decides which **tools** it needs (live weather, Wikipedia, an exact calculator, world clocks, the browser, timers, memory), uses them, and talks back. It can chain several tools to finish one request.
 
 The website is plain HTML, CSS and JavaScript. A small **Python Flask server** keeps the API keys secret in a `.env` file, so visitors never need a key of their own.
 
@@ -15,7 +15,9 @@ The website is plain HTML, CSS and JavaScript. A small **Python Flask server** k
 | 🎙️ **Voice input** | Click the mic, press **Space**, or turn on **Wake** and just say *"Jarvis, …"* |
 | 🧠 **AI brain** | Groq (free). If one model hits its free limit, Jarvis switches to the next one automatically (5 models) |
 | 🔊 **Voice output** | ElevenLabs voice, or the free browser voice as a fallback |
-| 🖐️ **Actions (agent)** | Opens websites, Google searches, YouTube, timers and memory, all by voice. The AI triggers these with action tags |
+| 🤖 **Real agent (tool calling)** | The AI picks from 9 tools using Groq function calling, reads the results, and can chain tools: *"Check the weather in Lahore and remind me in 10 minutes to pack an umbrella if it'll rain"* |
+| 🌦️ **Live data tools** | Weather (Open-Meteo), Wikipedia facts, exact maths, world time. Free, no extra keys |
+| 🖐️ **Browser actions** | Opens websites, Google searches, YouTube, timers and memory, all by voice |
 | 💾 **Memory** | *"Remember that my exam is on Monday"* — used in every future answer |
 | ⚡ **Instant commands** | Time, date, timers and "open YouTube" are answered without the AI, which saves free quota |
 | 🔐 **Secure backend** | Keys live in `.env` on the server. Optional access code + per-visitor hourly limits protect your free quota |
@@ -37,7 +39,7 @@ jarvis/
 └── public/            The website
     ├── index.html     Layout: start screen, HUD panels, settings
     ├── style.css      The sci-fi look + layout for laptop, desktop and phone
-    └── script.js      Speech in/out, AI calls with model fallback, commands, timers, memory, live HUD
+    └── script.js      Speech in/out, agent loop + tools, AI model fallback, commands, timers, memory, live HUD
 ```
 
 ---
@@ -72,25 +74,22 @@ No keys need to be typed into the website: the server already has them.
 
 ---
 
-## Put it online for free (Render)
+## Put it online for free (Vercel)
 
-[Render](https://render.com) runs the Flask server for free and gives you a public HTTPS link.
+[Vercel](https://vercel.com) runs the Flask server for free (no card needed) and gives you a public HTTPS link. It finds `app.py` by itself and serves the `public/` folder.
 
-1. Upload the project to **GitHub** (the `.gitignore` keeps your `.env` out).
-2. Sign in to **render.com** with GitHub, then click **New → Web Service** and pick your `jarvis` repository.
-3. Settings:
-   - **Runtime:** Python 3
-   - **Build command:** `pip install -r requirements.txt`
-   - **Start command:** `gunicorn app:app`
-   - **Instance type:** Free
-4. Under **Environment Variables**, add the same keys as your `.env`: `GROQ_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` and an **`ACCESS_CODE`**.
-5. Click **Create Web Service**. After a few minutes you get a link like `https://jarvis-xxxx.onrender.com`.
+1. Push the project to **GitHub** with git (the `.gitignore` keeps your `.env` out).
+2. Sign in to **vercel.com** with GitHub, click **Add New → Project** and import the repository.
+3. Before deploying, open **Environment Variables** and add the same keys as your `.env`: `GROQ_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, plus `CHAT_LIMIT_PER_HOUR` and `TTS_LIMIT_PER_HOUR` (and an `ACCESS_CODE` if you want one).
+4. Click **Deploy**. You get a link like `https://jarvis-1.vercel.app`.
 
-**Free plan notes:** the server sleeps after 15 minutes without visitors, and the first visit after that takes about a minute to wake it.
+**Updating:** every `git push` to GitHub redeploys automatically. If you change an environment variable, open **Deployments → ⋯ → Redeploy** so it takes effect.
+
+**Check it:** open `https://your-link/api/status`. It should say `"groq": true`.
 
 ### Protecting your keys when the site is public
 - **Set an `ACCESS_CODE`.** Without it, anyone with your link can use your Groq and ElevenLabs quota. With it, visitors must type the code in **Config** first. Give the code only to people you trust (teachers, interviewers).
-- **Hourly limits per visitor:** `CHAT_LIMIT_PER_HOUR` (default 60) and `TTS_LIMIT_PER_HOUR` (default 40).
+- **Hourly limits per visitor:** `CHAT_LIMIT_PER_HOUR` (default 60) and `TTS_LIMIT_PER_HOUR` (default 40). Each tool step is one AI call, so a question that uses a tool costs about 2 calls.
 - The server only allows the 5 Jarvis AI models, caps answer length and conversation size, and never sends the keys to the browser.
 - Never paste a key into `script.js` or any other file that goes to GitHub.
 
@@ -101,6 +100,11 @@ No keys need to be typed into the website: the server already has them.
 | Say | What happens |
 |---|---|
 | "What time is it?" / "What's the date?" | Instant answer |
+| "What's the weather in Sukkur?" / "Will it rain tomorrow in Karachi?" | 🌦️ Weather tool (live data) |
+| "Who was Alan Turing?" / "Explain the French Revolution" | 📖 Wikipedia tool, then a short spoken answer |
+| "What's 17.5% of 2,340?" / "sqrt(144) + 3^4" / "sin 30 degrees" | 🧮 Calculator tool: exact, never guessed |
+| "What time is it in London?" | 🕐 World-time tool |
+| "Check the weather in Lahore and remind me in 10 minutes to pack an umbrella if it'll rain" | 🤖 Chains tools: weather → decides → timer |
 | "Open YouTube" / "Open github.com" | Opens it in a new tab |
 | "Play lo-fi study music on YouTube" | YouTube search for it |
 | "Search for the speed of light" | Google search |
@@ -113,6 +117,7 @@ No keys need to be typed into the website: the server already has them.
 | Anything else | Answered by the AI ("Explain photosynthesis simply", "Quiz me on the periodic table") |
 
 **Wake word:** click **Wake**, then say *"Jarvis, open YouTube"* hands-free.
+**Your city:** put it in **Config → Your city** and "What's the weather?" works without naming a place.
 **Pop-ups:** if Chrome blocks a site Jarvis opens, click the blocked-pop-up icon in the address bar and choose **Always allow**.
 
 ---
@@ -125,19 +130,28 @@ No keys need to be typed into the website: the server already has them.
         built-in command? ── yes ──► done instantly (time, timer, open site…)
                      │ no
                      ▼
-   Browser ──► /api/chat on YOUR Flask server ──► Groq API
+   Browser ──► /api/chat on YOUR Flask server ──► Groq API (+ the list of 9 tools)
    (no key)         adds the secret key from .env     llama-3.3-70b → gpt-oss-120b → gpt-oss-20b
                     checks access code + limits        → qwen3.8-27b → llama-3.1-8b
                      │                                  (if one hits a rate limit, the next is tried)
                      ▼
-   Reply + action tags like [[OPEN: https://…]] [[TIMER: 300 | pasta]] [[REMEMBER: …]]
-                     │
-                     ├──► actions run in the browser (open tab, timer, memory)
+        ┌──── AGENT LOOP (up to 4 rounds) ───────────────────────────┐
+        │  AI answers with tool calls, e.g. get_weather("Lahore")    │
+        │     ──► Jarvis runs the tool in the browser                │
+        │         (Open-Meteo, Wikipedia, calculator, clock, tabs…)  │
+        │     ──► sends the result back to the AI                    │
+        │  …until the AI has what it needs and writes the answer     │
+        └────────────────────────────────────────────────────────────┘
                      ▼
    /api/tts on the server ──► ElevenLabs ──► audio (or the browser voice as fallback)
 ```
 
-The AI gets a **system prompt** with Jarvis's personality, the current date and time, your saved memories and a list of **action tags** it may use. The app reads those tags from the reply and carries them out. That is what makes Jarvis an **agent** rather than just a chatbot.
+Jarvis uses **function calling**. Every request includes a description of each tool (name, what it does, which inputs it takes, as a JSON schema). The AI does not run anything itself; it replies with a *tool call*. Jarvis runs that tool, sends the result back, and the AI decides what to do next. It might call another tool or give the final answer. The loop stops after 4 rounds, so a confused model can't run forever.
+
+**Safety by design:**
+- The calculator is a small hand-written parser. It never uses `eval`, so nothing the AI writes is run as code.
+- Tool results are sent back as data, and links only open over `http`/`https`.
+- If a model writes a broken tool call, the next model is tried. If every model fails, Jarvis answers without tools instead of crashing.
 
 ---
 
@@ -145,7 +159,8 @@ The AI gets a **system prompt** with Jarvis's personality, the current date and 
 
 - **Groq:** limited per model per day. Jarvis rotates across 5 models, and instant commands use none. Your limits: https://console.groq.com/settings/limits
 - **ElevenLabs:** 10,000 credits a month on the free plan (roughly 10–20 minutes of speech), non-commercial use. When it runs out, Jarvis switches to the browser voice.
-- **Render:** free web service; sleeps after 15 minutes without visitors.
+- **Vercel:** free Hobby plan for personal projects.
+- **Open-Meteo and Wikipedia:** free, no key. Open-Meteo is free for non-commercial use.
 
 ---
 
@@ -155,17 +170,17 @@ The AI gets a **system prompt** with Jarvis's personality, the current date and 
 |---|---|
 | `pip` or `python` not recognised | Reinstall Python and tick **Add Python to PATH**, then reopen VS Code |
 | Server says *Groq key: MISSING* | The file must be named exactly `.env` (not `.env.txt`) and sit next to `app.py` |
-| "The Groq key on my server was rejected" | Check `GROQ_API_KEY` in `.env` (or on Render) and restart the server |
+| "The Groq key on my server was rejected" | Check `GROQ_API_KEY` in `.env` (or in Vercel's Environment Variables, then Redeploy) |
 | "This system is private" | Type the access code in **Config** |
 | Microphone blocked | Click the icon at the left of the address bar → allow microphone → reload |
 | Mic does nothing | Use Chrome or Edge with internet on (Firefox and Brave don't support it) |
-| Render link loads slowly | It was asleep. Wait about a minute and it wakes up |
+| "You've reached this site's hourly limit" | Raise `CHAT_LIMIT_PER_HOUR` in Vercel (tool questions use about 2 calls each) |
+| Weather says it can't find a place | Add the country: "weather in Hyderabad, Pakistan" |
 
 ---
 
 ## Ideas to extend it
 
-- **Study mode:** "Quiz me on O Level Physics", with scores and weak topics saved to memory
+- **Study tools for any subject:** quiz me, flashcards, and spaced revision saved to memory
 - **Focus sessions:** Pomodoro study timers with spoken check-ins
-- **Real tool calling:** use Groq's function-calling API instead of action tags
-- **Weather:** the free Open-Meteo API for "What's the weather in Sukkur?"
+- **More tools:** dictionary, unit converter, news headlines

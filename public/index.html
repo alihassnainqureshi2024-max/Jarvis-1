@@ -158,6 +158,7 @@
           <li><span>POWER</span><b id="stPower">—</b></li>
           <li><span>MEMORY</span><b id="stMemory">0 facts</b></li>
           <li><span>AI CALLS</span><b id="stCalls">0</b></li>
+          <li><span>AGENT TOOLS</span><b id="stTools">9 READY</b></li>
         </ul>
         <div class="timer-heading">ACTIVE TIMERS <span>///</span></div>
         <ul id="timerList" class="timer-list"></ul>
@@ -256,7 +257,7 @@
           <div class="right-map"><i></i><i></i><i></i><i></i><b></b></div>
           <div class="right-readout"><span>WORDS SPOKEN</span><b id="rightWords">0</b></div>
           <div class="right-readout"><span>LOCAL COMMANDS</span><b id="rightLocal">0</b></div>
-          <div class="right-readout"><span>KEYS STORED</span><b>BROWSER ONLY</b></div>
+          <div class="right-readout"><span>TOOLS USED</span><b id="rightTools">0</b></div>
           <div class="right-bars" id="auxBars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </aside>
       </div>
@@ -324,6 +325,7 @@
           <legend>Operator profile</legend>
           <label>Your name<input name="userName" type="text" placeholder="e.g. Ali"></label>
           <label>Jarvis should call you<input name="address" type="text" placeholder="sir"></label>
+          <label>Your city <small>(for weather)</small><input name="city" type="text" placeholder="e.g. Sukkur" maxlength="60"></label>
           <label>Speech language
             <select name="lang">
               <option value="en-US">English (US)</option>
