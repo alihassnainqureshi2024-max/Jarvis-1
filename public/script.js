@@ -140,23 +140,82 @@ const brainReady = () => !!settings.groqKey || !!server?.groq;
 const cloudVoiceOn = () => (!!settings.elevenKey || !!server?.eleven) && !elevenDisabled;
 const needsAccessCode = () => !!server?.needsCode && !settings.accessCode;
 
-async function detectServer() {
-  if (location.protocol === 'file:') return null;
+// On your laptop (Start Jarvis.bat), the page can open before the server is ready,
+// so keep checking until it answers instead of giving up after one try.
+const isLocalPage = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+let serverRetry = 0;
+let waitingNoted = false;
+
+// 'down' = nothing answered (the server isn't running yet), so it's worth trying again.
+// 'none' = a web server answered but it isn't Jarvis's, so there is no backend at all.
+let lastProbe = 'none';
+async function probeServer() {
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const timer = setTimeout(() => ctrl.abort(), 4000);
     const res = await fetch('/api/status', { cache: 'no-store', signal: ctrl.signal });
     clearTimeout(timer);
-    const data = res.ok ? await res.json() : null;
-    server = data && data.server ? data : null;
-  } catch { server = null; }
+    const data = res.ok ? await res.json().catch(() => null) : null;
+    lastProbe = data && data.server ? 'ok' : 'none';
+    return lastProbe === 'ok' ? data : null;
+  } catch {
+    lastProbe = 'down';
+    return null;
+  }
+}
+
+function serverFound(data) {
+  const wasMissing = !server;
+  server = data;
   applyServerUi();
   updateStatus();
   updateHud();
   renderBootReady();
   renderBootInfo();
+  if (wasMissing && waitingNoted) {
+    log('system', desktopOn() ? 'Connected to the Jarvis server. Your keys, voice and Desktop mode are ready.' : 'Connected to the Jarvis server.');
+  }
+}
+
+function keepLookingForServer() {
+  clearTimeout(serverRetry);
+  if (server || !isLocalPage || lastProbe !== 'down') return;
+  if (!waitingNoted && booted) {
+    waitingNoted = true;
+    log('system', 'Waiting for the Jarvis server… Make sure the Start Jarvis window is open. I\'ll connect by myself as soon as it\'s ready.');
+  }
+  serverRetry = setTimeout(async () => {
+    const data = await probeServer();
+    if (data) serverFound(data);
+    else if (lastProbe === 'down') keepLookingForServer();
+  }, 2000);
+}
+
+async function detectServer() {
+  if (location.protocol === 'file:') return null;
+  // On the laptop, give a slow-starting server up to ~10 seconds before starting up without it
+  const tries = isLocalPage ? 6 : 1;
+  for (let i = 0; i < tries && !server; i++) {
+    const data = await probeServer();
+    if (data) { serverFound(data); break; }
+    if (lastProbe !== 'down') break; // something answered, and it isn't Jarvis: no backend here
+    if (i < tries - 1) await new Promise((r) => setTimeout(r, 1500));
+  }
+  if (!server) {
+    applyServerUi();
+    updateStatus();
+    updateHud();
+    renderBootReady();
+    renderBootInfo();
+    keepLookingForServer();
+  }
   return server;
 }
+
+window.addEventListener('online', () => { if (!server) keepLookingForServer(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !server && isLocalPage) keepLookingForServer();
+});
 
 // Show or hide the server-related parts of the Settings panel
 function applyServerUi() {
